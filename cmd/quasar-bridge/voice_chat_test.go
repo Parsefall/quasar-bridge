@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"quasarbridge/internal/reply"
+)
+
+func TestVoiceChatPhrases(t *testing.T) {
+	for _, input := range []string{"Алиса, давай поболтаем!", "хочу поговорить", "Алиса давай поговорим.", "ДАВАЙ  ПОБАЗАРИМ", "го поговорим?"} {
+		if voiceAction(input) != "start" {
+			t.Errorf("missed %q", input)
+		}
+	}
+	if voiceAction("Алиса, закрой чат") != "stop" {
+		t.Fatal("missed stop")
+	}
+	for _, input := range []string{"", "Алиса", "дальше", "не хочу поговорить", "хочу поговорить с врачом", "скажи давай поболтаем", "«давай поговорим»", "не закрой чат", "давай поговорим о погоде"} {
+		if voiceAction(input) != "" {
+			t.Errorf("unexpected action for %q", input)
+		}
+	}
+}
+
+func awaitVoiceEvent(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing event")
+	}
+}
+func TestVoiceChatLifetime(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	req := reply.WithPolicy(ctx)
+	defer cancel()
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	var enabled atomic.Bool
+	enabled.Store(true)
+	v := voiceChat{root: t.Context(), enabled: enabled.Load, run: func(call context.Context) error {
+		if _, ok := call.Deadline(); ok {
+			t.Error("unexpected conversation deadline")
+		}
+		close(started)
+		<-call.Done()
+		close(stopped)
+		return nil
+	}}
+	if _, ok := v.handle(req, "давай поговорим"); !ok || v.status()["phase"] != "pending" {
+		t.Fatal("expected pending")
+	}
+	v.mu.Lock()
+	job := v.job
+	v.mu.Unlock()
+	select {
+	case <-started:
+		t.Fatal("started before delivery")
+	default:
+	}
+	reply.Delivered(req)
+	awaitVoiceEvent(t, started)
+	cancel()
+	if v.status()["phase"] != "running" {
+		t.Fatal("expired with request")
+	}
+	if _, ok := v.handle(t.Context(), "давай побазарим"); !ok {
+		t.Fatal("did not handle duplicate")
+	}
+	v.mu.Lock()
+	same := v.job == job
+	v.mu.Unlock()
+	if !same {
+		t.Fatal("duplicate job")
+	}
+	enabled.Store(false)
+	if _, ok := v.handle(t.Context(), "закрой чат"); !ok {
+		t.Fatal("missed stop")
+	}
+	awaitVoiceEvent(t, stopped)
+	awaitVoiceEvent(t, job.done)
+	if v.status()["phase"] != "idle" {
+		t.Fatal("not idle")
+	}
+	if _, ok := v.handle(t.Context(), "давай поговорим"); ok {
+		t.Fatal("opt-in required")
+	}
+}
+
+func TestVoiceChatCancelledBeforeDelivery(t *testing.T) {
+	for _, reason := range []string{"cancelled", "closed", "disabled", "shutdown"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			root, stop := context.WithCancel(t.Context())
+			defer stop()
+			req := reply.WithPolicy(ctx)
+			var enabled atomic.Bool
+			enabled.Store(true)
+			v := voiceChat{root: root, enabled: enabled.Load, run: func(context.Context) error { t.Error("unexpected start"); return nil }}
+			v.handle(req, "хочу поговорить")
+			v.mu.Lock()
+			job := v.job
+			v.mu.Unlock()
+			switch reason {
+			case "cancelled":
+				cancel()
+			case "closed":
+				v.handle(req, "закрой чат")
+			case "disabled":
+				enabled.Store(false)
+			case "shutdown":
+				stop()
+			}
+			reply.Delivered(req)
+			awaitVoiceEvent(t, job.done)
+			if v.status()["phase"] != "idle" {
+				t.Fatal("stale job")
+			}
+		})
+	}
+}

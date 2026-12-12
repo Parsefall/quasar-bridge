@@ -350,6 +350,7 @@ func main() {
 	}
 	defer logs.Close()
 	proxy.Journal = logs
+	live := newVoiceChat(ctx)
 	if cfg.Mode == "hybrid" {
 		if hc != nil && cfg.HomeWarmArea != "" {
 			warmCtx, warmCancel := context.WithCancel(context.Background())
@@ -371,6 +372,7 @@ func main() {
 
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
+			n.VoiceCommand = live.handle
 			n.GateText = false
 			n.ShouldListen = cfg.ListenAfterReply
 			if cfg.LocalProgress.Enabled {
@@ -410,6 +412,7 @@ func main() {
 		result["run"] = diagnosticLogs.run
 		result["version"], result["llm_model"], result["llm_api"] = update.Version, configuration.activeModel(), cfg.LLMAPI
 		result["generation"] = configuration.generationStats()
+		result["voice_chat"] = live.status()
 		result["uptime_seconds"] = int64(time.Since(startedAt).Seconds())
 		result["diagnostics"] = map[string]any{"network_access": configuration.diagnosticsNetworkAccess(), "port": cfg.Diagnostics.Port, "address": panel.Address()}
 		return result

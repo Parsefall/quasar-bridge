@@ -61,6 +61,8 @@ type nativeRequest struct {
 	aggregateFinalSeen              bool
 	header                          *header.TEventHeader
 	isText                          bool
+	voiceInput                      bool
+	voiceFinal                      bool
 	ttsStarted                      bool
 	gated                           bool
 	input                           []byte
@@ -87,18 +89,20 @@ type nativeRequest struct {
 	expires                         *time.Timer
 }
 type Native struct {
-	connectionScope  string
-	ctx              context.Context
-	cancel           context.CancelFunc
-	up, down         Sender
-	resolver         Resolver
-	mu               sync.Mutex
-	requests         map[string]*nativeRequest
-	tts              map[string]*nativeRequest
-	streams          map[uint32]*nativeRequest
-	blocked          map[uint32]*nativeRequest
-	wg               sync.WaitGroup
-	OnRoute          func(id, route string)
+	connectionScope string
+	ctx             context.Context
+	cancel          context.CancelFunc
+	up, down        Sender
+	resolver        Resolver
+	mu              sync.Mutex
+	requests        map[string]*nativeRequest
+	tts             map[string]*nativeRequest
+	streams         map[uint32]*nativeRequest
+	blocked         map[uint32]*nativeRequest
+	wg              sync.WaitGroup
+	OnRoute         func(id, route string)
+	// VoiceCommand runs only on a successful, final VoiceInput recognition.
+	VoiceCommand     func(context.Context, string) (string, bool)
 	GateText         bool
 	ShouldListen     bool
 	DecisionDelay    time.Duration
@@ -182,6 +186,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		})
 		p.header = proto.Clone(e.GetHeader()).(*header.TEventHeader)
 		p.isText = f.Kind() == "TextInput"
+		p.voiceInput = f.Kind() == "VoiceInput"
 		p.input = append([]byte{}, data...)
 		p.gated = !p.isText || n.GateText
 
@@ -520,6 +525,7 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 			slog.Info("native_asr_final", "request", requestTag(p.id), "hypotheses", len(asr.GetRecognition()), "code", asr.GetResponseCode().String(), "aggregate_present", aggregate != nil, "aggregate_final", aggregate.GetIsFinal(), "aggregate_index", aggregate.GetIndex(), "aggregate_text_bytes", len(aggregate.GetRecognizedText()))
 		}
 		if asr.GetEndOfUtt() && len(asr.GetRecognition()) > 0 {
+			p.voiceFinal = p.voiceInput && asr.GetResponseCode() == asrcommon.EAsrResponseCode_OK
 			r := asr.GetRecognition()[0]
 			p.text = r.GetNormalized()
 			if p.text == "" {
@@ -557,6 +563,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 	p.audioInput = nil
 	p.audioInputDone = true
 	text := p.text
+	voiceFinal := p.voiceFinal
 	n.mu.Unlock()
 	n.wg.Go(func() {
 		if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
@@ -582,7 +589,13 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		}
 		result := Resolution{Route: "yandex"}
 		var err error
-		if n.resolver != nil && strings.TrimSpace(text) != "" {
+		if voiceFinal && n.VoiceCommand != nil && p.ctx.Err() == nil {
+			if answer, handled := n.VoiceCommand(p.ctx, text); handled {
+				reply.SuppressListening(p.ctx)
+				result = Resolution{Route: "live", Answer: answer}
+			}
+		}
+		if result.Route != "live" && n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
 				n.mu.Lock()

@@ -47,7 +47,11 @@ python -X utf8 scripts/orion/bench.py $station "$dir/after.csv" --live --extende
 
 Поле `elapsed_ms` показывает время выбора обработчика на Станции. Время распознавания речи, генерации основного ответа и воспроизведения измеряется отдельно. Ноль означает, что сервер зарегистрировал меньше миллисекунды. Для сравнения используйте одинаковые наборы фраз. Проверьте голосом уточнения в середине диалога и ответ о реально играющей музыке.
 
-## Раздельные настройки скорости в сборке 0.8.2-orion.2
+## Голосовой разговор в сборке 0.8.2-orion.3
+
+Для Станции 3 доступен [дополнительный голосовой режим](live/README.md). Он выключен по умолчанию. Настройка выполняется отдельно на колонке. Правила из панели и запросы из диагностических форм не могут открыть микрофон через этот обработчик.
+
+## Раздельные настройки скорости с версии 0.8.2-orion.2
 
 Панель этой ветки поддерживает отдельный профиль классификатора при `llm_api` со значением `chatgpt` или `responses`. При `chat_completions` оставьте новые поля пустыми. Установка правил через Python не меняет параметры моделей.
 
@@ -77,7 +81,7 @@ Fast и Ultrafast могут расходовать больше квоты. Д�
 ```sh
 mkdir -p bin
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
-  -ldflags="-s -w -X quasarbridge/internal/update.Version=0.8.2-orion.2" \
+  -ldflags="-s -w -X quasarbridge/internal/update.Version=0.8.2-orion.3" \
   -o ./bin/orion-raw ./cmd/quasar-bridge
 go run github.com/skrashevich/station-airplay/cmd/station-pcm-package \
   -arch arm64 -binary ./bin/orion-raw -output ./bin/quasar-bridge

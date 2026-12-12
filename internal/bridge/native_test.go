@@ -499,6 +499,79 @@ func TestNativeStreamReuseDoesNotKeepCanceledLocalOwner(t *testing.T) {
 	}
 }
 
+func TestVoiceCommandRequiresFinalVoiceInput(t *testing.T) {
+	for _, kind := range []string{"voice", "text", "speech", "failed"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			const phrase = "давай поболтаем"
+			discard := func(context.Context, websocket.MessageType, []byte) error { return nil }
+			n := NewNative(ctx, discard, discard, resolverFunc(func(context.Context, string) (Resolution, error) {
+				if kind == "voice" {
+					t.Error("voice command reached resolver")
+				}
+				return Resolution{Route: "yandex"}, nil
+			}))
+			defer n.Close()
+			n.VoiceCommand = func(_ context.Context, s string) (string, bool) {
+				if kind != "voice" || s != phrase {
+					t.Errorf("unexpected command: %s %q", kind, s)
+				}
+				return "Открываю голосовой чат.", true
+			}
+			routed := make(chan string, 2)
+			n.OnRoute = func(_, route string) { routed <- route }
+			in := &request.TAliceRequestProto{Request: &request.TAliceRequestProto_TRequest{Event: &common.TEvent{Type: common.EEventType_voice_input.Enum()}}, Format: new("audio/opus")}
+			ev := &client.TClientMessage_TEvent{Header: &header.TEventHeader{MessageId: "input", StreamId: new(int64(1))}}
+			switch kind {
+			case "text":
+				in.Request.Event.Text = new(phrase)
+				ev.Event = &client.TClientMessage_TEvent_TextInput{TextInput: in}
+			case "speech":
+				ev.Event = &client.TClientMessage_TEvent_SpeechInput{SpeechInput: in}
+			default:
+				ev.Event = &client.TClientMessage_TEvent_VoiceInput{VoiceInput: in}
+			}
+			if err := n.Client(ctx, websocket.MessageBinary, aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: ev}})); err != nil {
+				t.Fatal(err)
+			}
+			if kind != "text" {
+				code := recognition.EAsrResponseCode_OK
+				if kind == "failed" {
+					code = recognition.EAsrResponseCode(123)
+				}
+				for _, final := range []bool{false, true} {
+					result := &asr.TAsrResult{EndOfUtt: new(final), ResponseCode: &code, Recognition: []*recognition.TAsrRecognition{{Normalized: new(phrase)}}}
+					frame := aa(&server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{Header: &header.TEventHeader{RefMessageId: "input"}, Event: &server.TServerMessage_TEvent_AsrResult{AsrResult: result}}}})
+					if err := n.Server(ctx, websocket.MessageBinary, frame); err != nil {
+						t.Fatal(err)
+					}
+					if !final {
+						n.mu.Lock()
+						started := n.requests["input"].started
+						n.mu.Unlock()
+						if started {
+							t.Fatal("routed partial recognition")
+						}
+					}
+				}
+			}
+			want := "yandex"
+			if kind == "voice" {
+				want = "live"
+			}
+			select {
+			case got := <-routed:
+				if got != want {
+					t.Fatalf("route %s, expected %s", got, want)
+				}
+			case <-ctx.Done():
+				t.Fatal("missing route")
+			}
+		})
+	}
+}
+
 func TestVoiceRoutesOnlyAfterFinalASR(t *testing.T) {
 	for _, route := range []string{"yandex", "home", "empty", "home_disabled"} {
 		t.Run(route, func(t *testing.T) {

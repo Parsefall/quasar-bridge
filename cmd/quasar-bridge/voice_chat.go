@@ -1,0 +1,120 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"quasarbridge/internal/reply"
+)
+
+// Shared by all connections to the same speaker. Only the native ASR path
+// calls handle. The diagnostics panel has read-only access to the state.
+type voiceChat struct {
+	root    context.Context
+	enabled func() bool
+	run     func(context.Context) error
+	delay   time.Duration
+	mu      sync.Mutex
+	job     *voiceJob
+}
+
+type voiceJob struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	phase  string
+}
+
+func (v *voiceChat) status() map[string]any {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	phase := "idle"
+	if v.job != nil {
+		phase = v.job.phase
+	}
+	return map[string]any{"enabled": v.enabled(), "phase": phase}
+}
+
+func voiceAction(text string) string {
+	words := strings.Fields(strings.Trim(strings.ToLower(text), " \n\t\r.,!?…"))
+	if len(words) > 0 && strings.TrimSuffix(words[0], ",") == "алиса" {
+		words = words[1:]
+	}
+	switch strings.Join(words, " ") {
+	case "давай поболтаем", "хочу поговорить", "давай поговорим", "давай побазарим", "го поговорим":
+		return "start"
+	case "закрой чат":
+		return "stop"
+	}
+	return ""
+}
+
+func (v *voiceChat) handle(req context.Context, text string) (string, bool) {
+	action := voiceAction(text)
+	if action == "" || req.Err() != nil || v.root.Err() != nil {
+		return "", false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	// Closing a running session must remain possible if the opt-in was removed.
+	if action == "stop" && v.job != nil {
+		v.job.phase = "stopping"
+		v.job.cancel()
+		return "Закрываю голосовой чат.", true
+	}
+	if !v.enabled() {
+		return "", false
+	}
+	if action == "stop" {
+		return "Голосовой чат уже закрыт.", true
+	}
+	if v.job != nil {
+		return "Голосовой чат уже запущен.", true
+	}
+
+	// The ASR request expires after 90 seconds. Bind only the acknowledgement
+	// to that request. The active call lives until explicitly closed or disconnected.
+	ctx, cancel := context.WithCancel(v.root)
+	job := &voiceJob{cancel: cancel, done: make(chan struct{}), phase: "pending"}
+	v.job = job
+	go v.conversation(ctx, req, job)
+	return "Открываю голосовой чат.", true
+}
+
+func (v *voiceChat) conversation(ctx, req context.Context, job *voiceJob) {
+	defer func() {
+		job.cancel()
+		v.mu.Lock()
+		v.job = nil
+		close(job.done)
+		v.mu.Unlock()
+	}()
+	// Never start silently when TTS delivery fails or the request is cancelled.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(10 * time.Second):
+		return
+	case <-reply.DeliveryContext(req).Done():
+	}
+	if req.Err() != nil {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(v.delay):
+	}
+	v.mu.Lock()
+	if ctx.Err() != nil || !v.enabled() {
+		v.mu.Unlock()
+		return
+	}
+	job.phase = "running"
+	v.mu.Unlock()
+	slog.Info("voice_chat_start")
+	err := v.run(ctx)
+	slog.Info("voice_chat_exit", "failed", err != nil && ctx.Err() == nil)
+}
