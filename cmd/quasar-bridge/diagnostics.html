@@ -53,6 +53,14 @@
         <section class="surface"><h3>Маршрутизация</h3><dl id="routing-state" class="detail-list"></dl><a class="text-link" href="#routing">Правила и проверка фразы</a></section>
         <section class="surface"><h3>Нейросеть</h3><p id="overview-model" class="model-name">Загрузка модели…</p><p id="overview-api" class="muted small"></p><a class="text-link" id="overview-provider-link" href="#settings" data-settings-filter="llm">Настройки модели</a></section>
       </div>
+      <section id="timing-block" hidden>
+        <div class="section-heading"><h2>Последние запросы к модели</h2><a class="text-link" href="#settings" data-settings-filter="скорость">Настроить скорость</a></div>
+        <p class="muted small">Время обращения к модели без распознавания речи и озвучки. Если сработало правило, классификатор не вызывается.</p>
+        <div class="overview-columns">
+          <section class="surface"><h3>Классификатор</h3><dl id="timing-classifier" class="detail-list"></dl></section>
+          <section class="surface"><h3>Основная модель</h3><dl id="timing-main" class="detail-list"></dl></section>
+        </div>
+      </section>
       <h2 class="subheading">Сервисы станции</h2>
       <dl id="overview-state" class="facts"><div><dt>Состояние</dt><dd>Загружаем…</dd></div></dl>
       <section class="surface"><h3>Настройки Bridge</h3><p id="overview-config">Загружаем настройки…</p><a class="text-link" href="#settings">Открыть настройки</a></section>

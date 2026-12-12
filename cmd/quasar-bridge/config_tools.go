@@ -18,6 +18,7 @@ import (
 
 	"quasarbridge/internal/bridge"
 	"quasarbridge/internal/journal"
+	"quasarbridge/internal/llm"
 	"quasarbridge/internal/update"
 )
 
@@ -35,7 +36,8 @@ var voiceSettings = []voiceSetting{
 	{"diagnostics.network_access", "Логическое: разрешить доступ к веб-панели диагностики по сети. По умолчанию false: доступ только через localhost. Применяется reload без перезапуска.", "", false},
 	{"llm_model", "Модель LLM; непустая строка в hybrid. Наличие модели на сервере отдельно не проверяется.", "QUASAR_LLM_MODEL", true},
 	{"llm_api", "API: chat_completions, responses или chatgpt. Зависимые параметры меняй одним вызовом.", "QUASAR_LLM_API", true},
-	{"llm_reasoning_effort", "Усилие рассуждения: пустая строка, none, minimal, low, medium, high, xhigh, max; только responses/chatgpt.", "QUASAR_LLM_REASONING_EFFORT", true},
+	{"llm_reasoning_effort", "Усилие для ответов через Responses и ChatGPT. Набор значений зависит от модели. Для GPT-6.2 Sol используйте low или выше.", "QUASAR_LLM_REASONING_EFFORT", false},
+	{"llm_service_tier", "Скорость для ответов через Responses и ChatGPT. Fast и Ultrafast могут быстрее расходовать лимит. Фактический режим указан в обзоре.", "", false},
 	{"llm_max_output_tokens", "Лимит выходных токенов: положительное целое число.", "", true},
 	{"llm_hosted_tools", "Массив серверных инструментов: web_search, code_interpreter для responses; для chatgpt только web_search; [] отключает.", "", true},
 	{"llm_chat_parameters", "Объект параметров chat_completions: temperature, max_tokens, max_completion_tokens, response_format, chat_template_kwargs, reasoning_effort. {} очищает.", "QUASAR_LLM_CHAT_PARAMETERS", true},
@@ -58,6 +60,9 @@ var voiceSettings = []voiceSetting{
 	{"routing.classifier.enabled", "Логическое: включить LLM-классификатор запросов без совпавшего правила. При false используется маршрут по умолчанию. Если поле отсутствует, действует прежнее поведение default_route.", "", false},
 	{"routing.rules", "Массив правил по порядку: name, route (yandex/llm/home), disabled, match с contains_any, contains_all_groups, contains_none, starts_with_any, regex, wake_words (ID слов из station-wakeword). Перед изменением прочитай текущие правила и сохрани остальные.", "", false},
 	{"routing.classifier.prompt", "Непустая строка: инструкция классификатора маршрута.", "", false},
+	{"routing.classifier.model", "Оставьте поле пустым для основной модели. Для отдельной модели укажите доступный ID из каталога ChatGPT. Требуется ChatGPT или Responses.", "", false},
+	{"routing.classifier.reasoning_effort", "Отдельное усилие при выборе маршрута. Для GPT-6.2 Sol проверено низкое усилие (low).", "", false},
+	{"routing.classifier.service_tier", "Скорость только для классификации. Ускоренные режимы могут расходовать больше лимита. Сервер может выбрать Standard.", "", false},
 	{"routing.classifier.timeout_ms", "Тайм-аут классификации в миллисекундах: целое число 1..60000.", "", false},
 	{"routing.classifier.on_error", "Маршрут при ошибке классификатора: yandex, llm или home.", "", false},
 	{"routing.refusal.enabled", "Логическое: передавать запрос LLM после отказа Алисы.", "", false},
@@ -82,6 +87,7 @@ var voiceSettings = []voiceSetting{
 }
 
 type configurationControl struct {
+	lastGeneration   map[string]llm.Measurement
 	mu               sync.Mutex
 	path             string
 	active           config
@@ -101,6 +107,7 @@ type configurationResult struct {
 }
 
 func requiresRestart(active, next config) bool {
+	active.LLMServiceTier, active.LLMReasoningEffort = next.LLMServiceTier, next.LLMReasoningEffort
 	active.Routing, next.Routing = bridge.RoutingConfig{}, bridge.RoutingConfig{}
 	active.ConversationLog, next.ConversationLog = journal.Config{}, journal.Config{}
 	active.Diagnostics.NetworkAccess, next.Diagnostics.NetworkAccess = false, false
@@ -335,13 +342,43 @@ func (c *configurationControl) SetDiagnosticsNetworkAccess(ctx context.Context, 
 	return "Сетевой доступ к веб-интерфейсу выключен.", nil
 }
 
+func (c *configurationControl) generation() (string, string, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.active.LLMModel, c.active.LLMReasoningEffort, c.active.LLMServiceTier
+}
+
+func (c *configurationControl) observeGeneration(m llm.Measurement) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastGeneration == nil {
+		c.lastGeneration = make(map[string]llm.Measurement)
+	}
+	key := "main"
+	if m.Classifier {
+		key = "classifier"
+	}
+	c.lastGeneration[key] = m
+}
+
+func (c *configurationControl) generationStats() map[string]llm.Measurement {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.lastGeneration)
+}
+
 func configValue(cfg config, path string) jsontext.Value {
 	if path == "routing.classifier.enabled" {
 		raw, _ := json.Marshal(cfg.Routing.ClassifierEnabled())
 		return raw
 	}
 	raw, _ := json.Marshal(cfg, json.Deterministic(true))
-	return configurationValue(raw, path)
+	value := configurationValue(raw, path)
+	// Omit empty overrides in routing hashes but expose editable empty strings in the panel.
+	if string(value) == "null" && (path == "routing.classifier.model" || path == "routing.classifier.reasoning_effort" || path == "routing.classifier.service_tier") {
+		return jsontext.Value(`""`)
+	}
+	return value
 }
 
 func configurationValue(raw []byte, path string) jsontext.Value {

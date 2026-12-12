@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 
 	"quasarbridge/internal/assistant"
@@ -48,6 +47,7 @@ type config struct {
 	LLMAPI             string               `json:"llm_api"`
 	LLMChatGPTAuthFile string               `json:"llm_chatgpt_auth_file"`
 	LLMReasoningEffort string               `json:"llm_reasoning_effort"`
+	LLMServiceTier     string               `json:"llm_service_tier"`
 	LLMMaxOutputTokens int                  `json:"llm_max_output_tokens"`
 	LLMHostedTools     []string             `json:"llm_hosted_tools"`
 	LLMChatParameters  map[string]any       `json:"llm_chat_parameters"`
@@ -151,13 +151,12 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if cfg.LLMMaxOutputTokens <= 0 {
 		return cfg, errors.New("llm_max_output_tokens must be positive")
 	}
-	if cfg.LLMReasoningEffort != "" {
-		if cfg.LLMAPI != "responses" && cfg.LLMAPI != "chatgpt" {
-			return cfg, errors.New("llm_reasoning_effort requires llm_api responses or chatgpt")
-		}
-		if !slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, cfg.LLMReasoningEffort) {
-			return cfg, errors.New("invalid llm_reasoning_effort")
-		}
+	cl := cfg.Routing.Classifier
+	if cfg.LLMAPI == "chat_completions" && (cfg.LLMReasoningEffort != "" || cfg.LLMServiceTier != "" || cl.Model != "" || cl.ReasoningEffort != "" || cl.ServiceTier != "") {
+		return cfg, errors.New("generation overrides require llm_api responses or chatgpt")
+	}
+	if err := llm.ValidateGeneration("", cfg.LLMReasoningEffort, cfg.LLMServiceTier, false); err != nil {
+		return cfg, err
 	}
 	if len(cfg.LLMHostedTools) == 0 {
 		cfg.LLMHostedTools = nil

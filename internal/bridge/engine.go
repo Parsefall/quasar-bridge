@@ -353,6 +353,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	messages := []llm.Message{{Role: "system", Content: p.classifier.Prompt}}
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
+	classCtx = llm.WithClassifier(classCtx, p.classifier.Model, p.classifier.ReasoningEffort, p.classifier.ServiceTier)
 	answer, err := e.LLM.Complete(classCtx, messages, true)
 	if err != nil {
 		return failed

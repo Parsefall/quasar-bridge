@@ -3,6 +3,7 @@
 let accountBusy = false;
 let catalogVersion = 0;
 let modelCatalog = null;
+let classifierModels = [];
 
 function syncModelControls() {
   const select = byId("account-model");
@@ -14,6 +15,8 @@ function syncModelControls() {
 
 function clearModelCatalog(text = "") {
   catalogVersion++;
+  classifierModels = [];
+  byId("classifier-catalog")?.replaceChildren();
   modelCatalog = null;
   byId("account-model").replaceChildren(new Option(text, ""));
   syncModelControls();

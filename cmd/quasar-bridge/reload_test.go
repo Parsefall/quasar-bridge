@@ -24,7 +24,6 @@ func TestReloadLLMSettingsRequiresRestart(t *testing.T) {
 	revision := engine.RoutingStatus().Revision
 	for _, settings := range []string{
 		`"llm_api":"chat_completions"`,
-		`"llm_api":"responses","llm_reasoning_effort":"low"`,
 		`"llm_api":"responses","llm_max_output_tokens":8000`,
 		`"llm_api":"responses","llm_hosted_tools":["web_search"]`,
 	} {

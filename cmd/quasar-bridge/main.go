@@ -220,9 +220,8 @@ func main() {
 		return "Аварийный откат запланирован после этого ответа. После успешного восстановления подключения к Яндексу колонка перезагрузится.", nil
 	}
 	configuration := &configurationControl{path: *path, active: cfg, engine: engine, logs: logs}
-	if cfg.LLMAPI == "chatgpt" {
-		lc.SubscriptionModel = configuration.activeModel
-	}
+	lc.Generation = configuration.generation
+	lc.Observe = configuration.observeGeneration
 	yandexQuery := func(ctx context.Context, text string, dialog *queryDialog) (string, error) {
 		configuration.mu.Lock()
 		timezone := configuration.active.AssistantTools.Timezone
@@ -410,6 +409,7 @@ func main() {
 		result["speaker"] = speaker
 		result["run"] = diagnosticLogs.run
 		result["version"], result["llm_model"], result["llm_api"] = update.Version, configuration.activeModel(), cfg.LLMAPI
+		result["generation"] = configuration.generationStats()
 		result["uptime_seconds"] = int64(time.Since(startedAt).Seconds())
 		result["diagnostics"] = map[string]any{"network_access": configuration.diagnosticsNetworkAccess(), "port": cfg.Diagnostics.Port, "address": panel.Address()}
 		return result

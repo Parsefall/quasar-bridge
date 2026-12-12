@@ -63,13 +63,12 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 		"store": false, "max_output_tokens": budget,
 		"include": []string{"reasoning.encrypted_content"},
 	}
-	if c.ReasoningEffort != "" {
-		request["reasoning"] = map[string]string{"effort": c.ReasoningEffort}
+	profile := c.generation(ctx)
+	request["model"] = profile.Model
+	if profile.Effort != "" {
+		request["reasoning"] = map[string]string{"effort": profile.Effort}
 	}
 	if subscription {
-		if c.SubscriptionModel != nil {
-			request["model"] = c.SubscriptionModel()
-		}
 		request["stream"] = true
 		delete(request, "max_output_tokens")
 	}
@@ -112,11 +111,7 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 	if len(tools) > 0 {
 		request["parallel_tool_calls"] = false
 	}
-	data, err := c.post(ctx, "/responses", request)
-	if err != nil {
-		return Message{}, err
-	}
-	return parseResponse(data)
+	return c.generate(ctx, request, profile)
 }
 
 func parseResponse(data []byte) (Message, error) {

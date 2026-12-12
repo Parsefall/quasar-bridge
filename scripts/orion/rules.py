@@ -59,4 +59,7 @@ INFO = rule("Orion · Объяснения и советы", "llm", [
     "скажи шёпотом", "скажи шепотом",
 ))
 
-RULES = [CURRENT, SPEAKER, INFO]
+# Preserve existing installations: append instead of replacing their edited rules.
+NEXT = rule("Orion · Дальше", "yandex", [r"дальше"])
+
+RULES = [CURRENT, SPEAKER, INFO, NEXT]

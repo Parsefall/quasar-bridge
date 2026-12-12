@@ -180,6 +180,9 @@ func chatGPTHTTPError(response *http.Response) error {
 		if coded := chatGPTErrorCode(data); coded != nil {
 			return coded
 		}
+		if tierRejected(response.StatusCode, data) {
+			return errServiceTier
+		}
 	}
 	switch response.StatusCode {
 	case http.StatusUnauthorized:

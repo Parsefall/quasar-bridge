@@ -122,7 +122,8 @@ async function testLiveRoute() {
     const result = await post("api/decide", { text: byId("routing-phrase").value.trim(), wake_word: byId("routing-wake").value.trim() }, 80000);
     if (version !== routingView.testVersion) return;
     const source = sourceNames[result.source] || result.source;
-    message("routing-live-result", [routeName(result.route), source, result.rule && ruleLabel(result.rule)].filter(Boolean).join(" · "));
+    const duration = result.elapsed_ms === 0 ? "< 1 мс" : result.elapsed_ms + " мс";
+    message("routing-live-result", [routeName(result.route), source, result.rule && ruleLabel(result.rule), duration].filter(Boolean).join(" · "));
   } catch (error) { if (version === routingView.testVersion) message("routing-live-result", error.message, true); }
   finally { button.disabled = false; }
 }

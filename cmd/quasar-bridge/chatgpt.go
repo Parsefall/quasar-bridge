@@ -17,6 +17,7 @@ func newLLMClient(cfg config, apiKey string) *llm.Client {
 	c := &llm.Client{
 		BaseURL: cfg.LLMBaseURL, Model: cfg.LLMModel, APIKey: apiKey,
 		API: cfg.LLMAPI, ReasoningEffort: cfg.LLMReasoningEffort,
+		ServiceTier:     cfg.LLMServiceTier,
 		MaxOutputTokens: cfg.LLMMaxOutputTokens, HostedTools: cfg.LLMHostedTools,
 		ChatParameters: cfg.LLMChatParameters,
 	}

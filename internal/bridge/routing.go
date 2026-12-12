@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"quasarbridge/internal/dialogue"
+	"quasarbridge/internal/llm"
 	"quasarbridge/internal/update"
 	"quasarbridge/internal/webaddress"
 	"reflect"
@@ -38,10 +39,13 @@ type RoutingMatch struct {
 }
 type ClassifierConfig struct {
 	// Nil preserves legacy default_route=classify / direct-route semantics.
-	Enabled   *bool  `json:"enabled,omitempty"`
-	Prompt    string `json:"prompt"`
-	TimeoutMS int    `json:"timeout_ms"`
-	OnError   string `json:"on_error"`
+	Enabled         *bool  `json:"enabled,omitempty"`
+	Model           string `json:"model,omitzero"`
+	ReasoningEffort string `json:"reasoning_effort,omitzero"`
+	ServiceTier     string `json:"service_tier,omitzero"`
+	Prompt          string `json:"prompt"`
+	TimeoutMS       int    `json:"timeout_ms"`
+	OnError         string `json:"on_error"`
 }
 type RefusalConfig struct {
 	Enabled     bool     `json:"enabled"`
@@ -192,6 +196,9 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	}
 	if cfg.Classifier.TimeoutMS < 1 || cfg.Classifier.TimeoutMS > 60000 {
 		return nil, errors.New("classifier timeout_ms must be between 1 and 60000")
+	}
+	if err := llm.ValidateGeneration(cfg.Classifier.Model, cfg.Classifier.ReasoningEffort, cfg.Classifier.ServiceTier, true); err != nil {
+		return nil, fmt.Errorf("routing.classifier: %w", err)
 	}
 	if strings.TrimSpace(cfg.Classifier.Prompt) == "" {
 		return nil, errors.New("classifier prompt must not be empty")

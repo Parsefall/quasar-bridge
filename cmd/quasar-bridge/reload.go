@@ -20,6 +20,7 @@ func applyReload(next, initial config, engine *bridge.Engine, logs ...*journal.W
 	// Listener, credentials, backend clients and warm-up jobs remain bound to the
 	// original deployment. Do not silently pretend those settings were reloaded.
 	a, b := initial, next
+	a.LLMServiceTier, a.LLMReasoningEffort = b.LLMServiceTier, b.LLMReasoningEffort
 	a.Routing = bridge.RoutingConfig{}
 	b.Routing = bridge.RoutingConfig{}
 	a.Diagnostics.NetworkAccess, b.Diagnostics.NetworkAccess = false, false

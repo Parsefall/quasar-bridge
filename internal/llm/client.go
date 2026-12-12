@@ -53,6 +53,10 @@ type Client struct {
 	APIKey          string
 	API             string
 	ReasoningEffort string
+	ServiceTier     string
+	// Generation returns a consistent snapshot of live model, effort and service tier.
+	Generation      func() (string, string, string)
+	Observe         func(Measurement)
 	MaxOutputTokens int
 	HostedTools     []string
 	ChatParameters  map[string]any

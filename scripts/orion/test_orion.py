@@ -31,6 +31,7 @@ class Phrases(unittest.TestCase):
     def test_intents(self):
         for route, texts in {
             "yandex": [
+                "Дальше", "Алиса, дальше!", "дальше, пожалуйста",
                 "Алиса, а кто это поёт?", "А с какого альбома этот трек?",
                 "эта песня из какого альбома", "Подскажи, что за группа?",
                 "КАКОЙ АЛЬБОМ СЕЙЧАС ИГРАЕТ?", "Установи громкость на 7",
@@ -43,6 +44,7 @@ class Phrases(unittest.TestCase):
                 "Кто исполняет трек Enjoy the Silence?", "Как настроить свет в прихожей?",
             ],
             None: [
+                "что дальше?", "расскажи дальше", "читай дальше",
                 "спроси нейросеть какой это альбом", "поставь будильник на завтра",
                 "выключи свет в комнате", "покажи погоду", "переключи радио",
                 "Расскажи про альбом, который сейчас играет", "Почему завтра дождь?",
@@ -99,9 +101,15 @@ class Profile(unittest.TestCase):
         update(self.panel, True, self.root / "install")
         self.assertEqual(self.panel.rules, self.base[:1] + RULES + self.base[1:])
         update(self.panel, True, self.root / "install")
-        self.assertEqual(self.panel.revision, 4)
+        self.assertEqual(self.panel.revision, 1 + len(RULES))
         update(self.panel, False, self.root / "remove")
         self.assertEqual(self.panel.rules, self.base)
+
+    def test_upgrade_three_rules(self):
+        self.panel.rules[1:1] = deepcopy(RULES[:3])
+        update(self.panel, True, self.root / "install")
+        self.assertEqual(self.panel.rules, self.base[:1] + RULES + self.base[1:])
+        self.assertEqual(self.panel.revision, 2)
 
     def test_restore_partial_change(self):
         self.panel.fail_once = 3
@@ -112,7 +120,7 @@ class Profile(unittest.TestCase):
     def test_restore_partial_remove(self):
         update(self.panel, True, self.root / "install")
         installed = deepcopy(self.panel.rules)
-        self.panel.fail_once = 6
+        self.panel.fail_once = self.panel.revision + 1
         with self.assertRaisesRegex(RuntimeError, "simulated failure"):
             update(self.panel, False, self.root / "remove")
         self.assertEqual(self.panel.rules, installed)

@@ -15,6 +15,10 @@ function saveQueryDialog(id) {
 }
 const logState = { cursor: 0, run: "", rows: [], paused: false, busy: false };
 const settingLabels = {
+  llm_service_tier: "Скорость ответов",
+  "routing.classifier.model": "Модель классификатора",
+  "routing.classifier.reasoning_effort": "Усилие классификатора",
+  "routing.classifier.service_tier": "Скорость классификатора",
   mode: "Режим Bridge", listen: "Адрес HTTP-сервера", upstream: "Сервер Алисы", allowed_ips: "Разрешённые адреса",
   llm_base_url: "Адрес сервера модели", llm_model: "Модель", llm_api: "Формат API", llm_reasoning_effort: "Усилие рассуждения", llm_max_output_tokens: "Максимум токенов ответа", llm_hosted_tools: "Серверные инструменты", llm_chat_parameters: "Параметры генерации", llm_strip_prefixes: "Обращения к модели", llm_tts_markup: "Голоса и звуковые эффекты", home_warm_area: "Область Home Assistant", listen_after_reply: "Слушать после ответа",
   "dialogue_context.enabled": "Контекст диалога", "dialogue_context.ttl_seconds": "Время жизни контекста, с", "dialogue_context.max_turns": "Пар вопрос / ответ", "dialogue_context.max_chars": "Максимум символов контекста",
@@ -25,7 +29,11 @@ const settingLabels = {
   "airplay.disabled": "Полностью отключить AirPlay", "airplay.name": "Имя приёмника", "airplay.interface": "Сетевой интерфейс", "airplay.listen_address": "Адрес приёмника", "airplay.device": "Аудиоустройство ALSA", "airplay.output_delay_ms": "Задержка аудио, мс", "airplay.initial_volume_db": "Начальная громкость, дБ",
   "diagnostics.network_access": "Открыть панель в локальной сети"
 };
+const speeds = [["default", "Standard"], ["fast", "Fast"], ["ultrafast", "Ultrafast"]];
+const requestedSpeeds = speeds.map(([value, name]) => [value, value === "fast" ? "Fast · запрос 1,5×" : name]);
 const enumSettings = {
+  llm_service_tier: [["", "По умолчанию"], ...requestedSpeeds],
+  "routing.classifier.service_tier": [["", "Как у основной модели"], ...requestedSpeeds],
   mode: [["hybrid", "Гибридный"], ["observe", "Наблюдение"]],
   llm_api: [["chat_completions", "Chat Completions"], ["responses", "Responses"], ["chatgpt", "ChatGPT"]],
   llm_reasoning_effort: [["", "По умолчанию"], ["none", "Без рассуждения"], ["minimal", "Минимальное"], ["low", "Низкое"], ["medium", "Среднее"], ["high", "Высокое"], ["xhigh", "Очень высокое"], ["max", "Максимальное"]],
@@ -77,6 +85,29 @@ async function request(path, options = {}, timeout = 15000) {
   } finally { window.clearTimeout(timer); }
 }
 const post = (path, data, timeout) => request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }, timeout);
+enumSettings["routing.classifier.reasoning_effort"] = [
+  ["", "Как у основной модели"], ["default", "По умолчанию для модели"],
+  ...enumSettings.llm_reasoning_effort.slice(1)
+];
+const speedFields = ["llm_service_tier", "llm_reasoning_effort", "routing.classifier.model",
+  "routing.classifier.reasoning_effort", "routing.classifier.service_tier", "routing.classifier.timeout_ms"];
+function showTiming(id, report) {
+  if (!report) {
+    fillFacts(id, [["После запуска", "Запросов ещё нет"]]);
+    return;
+  }
+  const tier = value => speeds.find(([key]) => key === value)?.[1] || value || "Не указан";
+  const elapsed = report.elapsed_ms === 0 ? "< 1 мс" : report.elapsed_ms.toLocaleString("ru-RU") + " мс";
+  const rows = [
+    ["Модель", report.model],
+    ["Запрошено", tier(report.requested)],
+    ["Режим сервера", report.success ? tier(report.actual) : "Ошибка запроса"],
+    ["Усилие сервера", report.actual_effort || "Не указано"],
+    [timeText(report.at), elapsed]
+  ];
+  if (report.retry) rows.push(["Повтор", "Без ускорения"]);
+  fillFacts(id, rows);
+}
 function fillFacts(id, entries) {
   byId(id).replaceChildren(...entries.map(([name, value]) => {
     const row = element("div"); row.append(element("dt", "", name), element("dd", "", String(value))); return row;
@@ -137,6 +168,9 @@ function renderStatus(data) {
   const routing = [["Включено правил", data.routing_rules ?? "—"], ["Без совпадения", data.routing_classifier_enabled ? "Выбирает классификатор" : routeName(data.routing_default_route)]];
   if (data.routing_classifier_enabled) routing.push(["При отключении классификатора", routeName(data.routing_default_route)]);
   fillFacts("routing-state", routing);
+  byId("timing-block").hidden = !["chatgpt", "responses"].includes(data.llm_api);
+  showTiming("timing-main", data.generation?.main);
+  showTiming("timing-classifier", data.generation?.classifier);
   const features = [["Инструменты модели", data.assistant_tools_enabled], ["Контекст диалога", data.dialogue_context_enabled], ["Воспроизведение музыки", data.music_playback_enabled], ["MCP-серверы", Number(data.mcp_servers_configured) > 0]];
   byId("feature-state").replaceChildren(...features.map(([name, on]) => element("span", "feature" + (on ? "" : " disabled"), name + (on ? ": включено" : ": отключено"))));
   fillFacts("technical-state", [["Время работы", uptimeText(data.uptime_seconds)], ["Кадров от колонки", data.client_frames ?? "—"], ["Кадров от Яндекса", data.server_frames ?? "—"], ["Ошибок записи истории", data.conversation_log_failures ?? "—"], ["Ревизия маршрутов", data.routing_revision || "—"], ["Панель по сети", data.diagnostics?.network_access ? "Доступна" : "Только localhost"], ["Адрес панели", data.diagnostics?.address || "—"], ["Порт панели", data.diagnostics?.port ?? "—"]]);
@@ -159,6 +193,7 @@ async function loadStatus(reportError = false) {
   finally { state.statusBusy = false; }
 }
 function settingGroup(path) {
+  if (speedFields.includes(path)) return "Скорость и классификатор";
   if (path.startsWith("diagnostics.") || ["mode", "listen", "upstream", "allowed_ips"].includes(path)) return "Bridge и доступ к панели";
   if (path.startsWith("llm_")) return "Модель и ответы";
   if (path.startsWith("routing.")) return "Маршрутизация";
@@ -215,6 +250,7 @@ function settingRow(setting, index) {
   const row = element("div", "setting-row" + (isDirty(setting) ? " dirty" : ""));
   row.dataset.settingPath = path;
   row.dataset.search = [path, setting.description, settingLabels[path] || ""].join(" ").toLocaleLowerCase("ru-RU");
+  if (speedFields.includes(path)) row.dataset.search += " скорость fast ultrafast";
   const description = element("div");
   const label = element("label", "", settingLabels[path] || path);
   label.htmlFor = "setting-" + index;
@@ -269,6 +305,34 @@ function settingRow(setting, index) {
     advanced.append(element("summary", "", "Редактировать массив JSON"), control);
     editor.append(link, advanced);
   } else if (kind !== "boolean") editor.append(control);
+  if (path === "routing.classifier.model" && provider?.active === "chatgpt") {
+    control.placeholder = "Как у основной модели";
+    const list = element("datalist");
+    list.id = "classifier-catalog";
+    control.setAttribute("list", list.id);
+    const show = (target, models) => target.replaceChildren(...models.map(({id, name}) => new Option(name, id)));
+    show(list, classifierModels.length ? classifierModels : modelCatalog?.models || []);
+    const fetchModels = element("button", "quiet", "Загрузить модели ChatGPT");
+    fetchModels.type = "button";
+    fetchModels.addEventListener("click", async () => {
+      const version = catalogVersion;
+      fetchModels.disabled = true;
+      try {
+        const catalog = await post("api/chatgpt/models", {}, 65000);
+        if (version !== catalogVersion) return;
+        // A pending config read can replace the editor while the catalog loads.
+        classifierModels = catalog.models;
+        const current = byId("classifier-catalog");
+        if (!current) return;
+        show(current, classifierModels);
+        const field = current.closest(".setting-row");
+        field.querySelector(".setting-description").textContent = "Выберите модель из списка в поле ввода. Очистите поле, чтобы вернуть основную модель.";
+        if (state.page === "settings") field.querySelector("input").focus();
+      } catch (problem) { help.textContent = problem.message; }
+      finally { fetchModels.disabled = false; }
+    });
+    editor.append(list, fetchModels);
+  }
   const error = element("p", "field-error"); error.id = "setting-error-" + index; error.hidden = true; editor.append(error);
   control.addEventListener("input", () => {
     const rawValue = kind === "boolean" ? String(control.checked) : control.value;
@@ -303,7 +367,7 @@ function renderSettings() {
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(settingRow(setting, index++));
   }
-  const order = ["Bridge и доступ к панели", "Модель и ответы", "Маршрутизация", "Диалог и ожидание", "Инструменты модели", "История диалогов", "AirPlay", "Умный дом", "Дополнительные настройки"];
+  const order = ["Bridge и доступ к панели", "Скорость и классификатор", "Модель и ответы", "Маршрутизация", "Диалог и ожидание", "Инструменты модели", "История диалогов", "AirPlay", "Умный дом", "Дополнительные настройки"];
   byId("settings-fields").replaceChildren(...order.filter(name => groups.has(name)).map(name => {
     const section = element("details", "settings-group"); section.dataset.group = name;
     section.open = opened.has(name) ? opened.get(name) : ["Bridge и доступ к панели", "Модель и ответы"].includes(name);
