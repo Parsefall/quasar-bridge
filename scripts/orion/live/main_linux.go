@@ -171,7 +171,7 @@ func badConnection(s string) bool {
 	return false
 }
 
-func capture(ctx context.Context, talk bool, echo *echoPipe) error {
+func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListener) error {
 	if e := checkMute(); e != nil {
 		return e
 	}
@@ -249,6 +249,9 @@ func capture(ctx context.Context, talk bool, echo *echoPipe) error {
 		if ctx.Err() != nil {
 			break
 		}
+		if e = listener.send(pcm); e != nil {
+			return e
+		}
 		_ = conn.SetWriteDeadline(time.Now().Add(25 * time.Millisecond))
 		if _, e = conn.Write(pcm[:]); e != nil {
 			return errors.New("voice input unavailable")
@@ -270,6 +273,23 @@ func talk(ctx context.Context, length time.Duration, duplex bool) error {
 	}
 	if _, err := os.Lstat(micSocket); !os.IsNotExist(err) {
 		return errors.New("voice socket in use")
+	}
+	var listener *stopListener
+	if length == 0 && duplex {
+		session, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ctx = session
+		var err error
+		listener, err = listenForStop(ctx, cancel)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			listener.close()
+			if listener != nil && listener.matched.Load() {
+				writeResult("voice-stop")
+			}
+		}()
 	}
 	if e := os.WriteFile(outputFlag, []byte("block\n"), 0600); e != nil {
 		return e
@@ -332,7 +352,7 @@ func talk(ctx context.Context, length time.Duration, duplex bool) error {
 	callCtx, done := sessionContext(ctx, length)
 	defer done()
 	go monitor(callCtx, done, pid)
-	return capture(callCtx, true, echo)
+	return capture(callCtx, true, echo, listener)
 }
 
 func writeResult(value string) {
@@ -380,7 +400,7 @@ func run() error {
 	case "level":
 		c, stop := context.WithTimeout(ctx, 2500*time.Millisecond)
 		defer stop()
-		return capture(c, false, nil)
+		return capture(c, false, nil, nil)
 	case "conversation":
 		writeResult("opening")
 		err := talk(ctx, 0, true)
