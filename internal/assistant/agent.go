@@ -171,6 +171,9 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 			if action != nil {
 				// The speaker owns this action now. A second generation could
 				// queue other actions or announce unconfirmed playback.
+				if action.alarm {
+					return "", sound.ErrStationAlarm
+				}
 				if action.yandex {
 					return "", sound.ErrYandexMusic
 				}

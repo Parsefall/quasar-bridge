@@ -240,9 +240,12 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	if !e.dialogue().Current(ctx, ticket) {
 		return r, context.Canceled
 	}
-	if errors.Is(err, sound.ErrYandexMusic) && sound.MediaInput(ctx) != "" {
+	if (errors.Is(err, sound.ErrYandexMusic) || errors.Is(err, sound.ErrStationAlarm)) && sound.MediaInput(ctx) != "" {
 		if !e.dialogue().Clear(ctx, ticket) {
 			return r, context.Canceled
+		}
+		if errors.Is(err, sound.ErrStationAlarm) {
+			return Resolution{Route: "station_alarm"}, nil
 		}
 		return Resolution{Route: "yandex_music"}, nil
 	}

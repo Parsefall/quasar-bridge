@@ -17,11 +17,11 @@ func mediaConfig() MCPServerConfig {
 
 func TestOrionMediaRoutes(t *testing.T) {
 	for _, s := range []string{"не включай видео на ютубе", "Включи на YouTube https://example.com", "Что за видео на Ютубе", "Поставь на ютубе Кино и позвони маме", "Включи мою волну"} {
-		if q := modelYouTubeQuery(mediaText(s), "Кино"); q != "" {
+		if q := modelBrowserQuery(mediaText(s), "Кино"); q != "" {
 			t.Errorf("%q => %q", s, q)
 		}
 	}
-	if got := modelYouTubeQuery("включи еще раз баттл", "Кубок МЦ: Yanix / Obladaet"); got != "Кубок МЦ Yanix Obladaet" {
+	if got := modelBrowserQuery("включи еще раз баттл", "Кубок МЦ: Yanix / Obladaet"); got != "Кубок МЦ Yanix Obladaet" {
 		t.Fatal(got)
 	}
 	for _, s := range []string{"Алиса, включи песню Кино Группа крови", "Поставь мою волну!", "Поставь альбом Кино", "включи музыку"} {
@@ -184,6 +184,41 @@ func TestOrionVKMusicTool(t *testing.T) {
 			action, ok := result.(mediaAction)
 			if !ok || action.yandex || !strings.Contains(action.answer, "VK") {
 				t.Fatal("wrong media action", result)
+			}
+		}
+	}
+}
+
+func TestOrionStationAlarm(t *testing.T) {
+	cfg := mediaConfig()
+	cfg.AllowedTools = []string{"station_alarm"}
+	tools := &Tools{Config: Config{MCPServers: []MCPServerConfig{cfg}}}
+	for _, tc := range []struct {
+		text, args string
+		ok         bool
+	}{
+		{"разбуди меня завтра в семь", "{}", true},
+		{"поставь будильник на 07:30", "{}", true},
+		{"какие у меня будильники", "{}", true},
+		{"отмени будильник на восемь", "{}", true},
+		{"не ставь будильник", "{}", false},
+		{"расскажи про будильник", "{}", false},
+		{"включи свет", "{}", false},
+		{"поставь будильник и включи свет", "{}", false},
+		{"разбуди меня в восемь", `{"text":"выключи музыку"}`, false},
+		{"", "{}", false},
+	} {
+		ctx := sound.WithMediaInput(sound.SimulateMedia(t.Context()), tc.text)
+		set, close := tools.ForRequest(ctx)
+		result, err := set.Call(ctx, mcpAlias("media", "station_alarm"), tc.args)
+		close()
+		if (err == nil) != tc.ok {
+			t.Fatal(tc.text, err)
+		}
+		if tc.ok {
+			a, ok := result.(mediaAction)
+			if !ok || !a.alarm || a.yandex {
+				t.Fatal(result)
 			}
 		}
 	}

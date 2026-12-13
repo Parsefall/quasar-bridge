@@ -104,6 +104,7 @@ type Native struct {
 	// MediaCommand controls an existing stream. The firmware sends some
 	// wake-word-free shortcuts as TextInput with its own device state.
 	MediaCommand func(context.Context, string) (string, bool)
+	OwnsPlayback func() bool
 	// VoiceCommand runs only on a successful, final VoiceInput recognition.
 	VoiceCommand     func(context.Context, string) (string, bool)
 	GateText         bool
@@ -313,6 +314,33 @@ func (n *Native) findLocked(h *header.TEventHeader) (*nativeRequest, bool) {
 	}
 	return nil, false
 }
+
+// Match only the unsolicited queue advancement observed after an external
+// stream. Keep alarm, volume, speech and user-requested music directives.
+func suppressAutoNext(r *response.TAliceResponseProto) bool {
+	if r.GetResponse() == nil {
+		return false
+	}
+	next, play := false, false
+	ds := r.GetResponse().GetDirectives()
+	for _, d := range ds {
+		next = next || d.GetType() == "server_action" && d.GetName() == "@@mm_stack_engine_get_next"
+		play = play || d.GetType() == "client_action" && d.GetName() == "audio_play"
+	}
+	if !next || !play {
+		return false
+	}
+	keep := ds[:0]
+	for _, d := range ds {
+		if d.GetType() == "server_action" && d.GetName() == "@@mm_stack_engine_get_next" || d.GetType() == "client_action" && d.GetName() == "audio_play" {
+			continue
+		}
+		keep = append(keep, d)
+	}
+	r.GetResponse().Directives = keep
+	return true
+}
+
 func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byte) error {
 	f := wire.Decode(data, wire.ServerToClient)
 	if f.Server == nil {
@@ -427,6 +455,14 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	if p == nil {
 		n.mu.Unlock()
+		if n.OwnsPlayback != nil && e.GetAliceResponse() != nil && n.OwnsPlayback() && suppressAutoNext(e.GetAliceResponse()) {
+			slog.Info("orion_native_autonext_suppressed")
+			out, err := f.Marshal()
+			if err != nil {
+				return err
+			}
+			return n.down(ctx, k, out)
+		}
 		return n.down(ctx, k, data)
 	}
 	if isTTS {
@@ -636,15 +672,15 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				resolveCtx := p.ctx
 				if voiceFinal && p.gated && n.ProgressAfter == 0 && decision.Route == "llm" {
 					// A progress stream cancels the gated cloud request, so a
-					// music handoff is possible only without progress speech.
+					// native handoff is possible only without progress speech.
 					resolveCtx = sound.WithMediaInput(resolveCtx, text)
 				}
 				result, err = routed.ResolveDecision(resolveCtx, text, decision)
-				if result.Route == "yandex_music" {
+				if result.Route == "yandex_music" || result.Route == "station_alarm" {
 					if err == nil && sound.MediaInput(resolveCtx) != "" {
 						result.Route = "yandex"
 					} else {
-						result = Resolution{Route: "llm", Answer: "Не удалось передать запрос в Яндекс Музыку."}
+						result = Resolution{Route: "llm", Answer: "Не удалось передать команду Станции."}
 					}
 				}
 				stop()

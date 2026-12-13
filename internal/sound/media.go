@@ -6,7 +6,7 @@ import (
 )
 
 // Only a pending native ASR request (or an isolated diagnostics simulation)
-// can be handed back to the original music provider. Text from the model,
+// can be handed back to the native service. Text from the model,
 // dialogue history, tools or web pages must never become a speaker command.
 type mediaInputKey struct{}
 type simulationKey struct{}
@@ -27,6 +27,7 @@ func MediaInput(ctx context.Context) string {
 	return original
 }
 
+var ErrStationAlarm = errors.New("continue the original speaker alarm request")
 var ErrYandexMusic = errors.New("continue the original speaker music request")
 
 // Firmware shortcuts can be executed and acknowledged locally before the

@@ -31,12 +31,13 @@ type streamTicket struct {
 	cancel  context.CancelFunc
 }
 type mediaStreams struct {
-	closePaused func(string) error
-	pauseMu     sync.Mutex
-	mu          sync.Mutex
-	current     *streamTicket
-	paused      *bookmark
-	generation  uint64
+	closePaused  func(string) error
+	pauseMu      sync.Mutex
+	mu           sync.Mutex
+	current      *streamTicket
+	paused       *bookmark
+	generation   uint64
+	guardedUntil time.Time
 }
 
 var localStreams = mediaStreams{closePaused: playerlink.ClosePaused}
@@ -52,14 +53,23 @@ func RegisterMedia(mux *http.ServeMux, servers []MCPServerConfig) {
 	}
 }
 
-// A firmware stop can leave an HTTP connection paused indefinitely.
-// Release the desktop process and radio bandwidth even in that case.
+// The cloud may offer its own next song when a local MP3 stream ends.
+// Keep ownership across the HTTP teardown race and clear it immediately
+// on an explicit native music request.
+func OwnsPlayback() bool {
+	localStreams.mu.Lock()
+	defer localStreams.mu.Unlock()
+	return localStreams.current != nil || localStreams.paused != nil || time.Now().Before(localStreams.guardedUntil)
+}
+
+// Release the desktop process and radio bandwidth even on a firmware stop.
 func StopMedia() {
 	localStreams.mu.Lock()
 	saved := localStreams.paused
 	localStreams.generation++
 	localStreams.paused = nil
 	localStreams.closeLocked()
+	localStreams.guardedUntil = time.Time{}
 	localStreams.mu.Unlock()
 	localStreams.release(saved)
 }
@@ -68,6 +78,7 @@ func (m *mediaStreams) closeLocked() {
 	if t == nil {
 		return
 	}
+
 	m.current = nil
 	if t.timer != nil {
 		t.timer.Stop()
@@ -83,13 +94,17 @@ func (m *mediaStreams) retire(t *streamTicket) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.current == t {
+		if t.active {
+			m.guardedUntil = time.Now().Add(25 * time.Second)
+		}
 		m.closeLocked()
 	}
 }
 func (m *mediaStreams) start(ctx context.Context, s *station, q string) error {
-	return m.open(ctx, s, q, nil, false)
+	return m.open(ctx, s, q, nil, "")
 }
-func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bookmark, vk bool) error {
+func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bookmark, mode string) error {
+	vk := mode != "" || saved != nil && saved.state.VK != ""
 	if !sound.HasPlayer(ctx) || ctx.Err() != nil {
 		return errors.New("требуется активный запрос с колонки")
 	}
@@ -125,7 +140,7 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 		if saved != nil {
 			t.pc, err = playerlink.Resume(ctx, saved.state)
 		} else if vk {
-			t.pc, err = playerlink.PlayVK(ctx, q)
+			t.pc, err = playerlink.PlayVK(ctx, q, mode)
 		} else {
 			t.pc, err = playerlink.Play(ctx, q)
 		}
@@ -146,6 +161,7 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 	if saved == nil {
 		m.paused = nil
 	}
+	m.guardedUntil = time.Time{}
 	m.current = t
 	t.timer = time.AfterFunc(11*time.Second, func() {
 		m.mu.Lock()

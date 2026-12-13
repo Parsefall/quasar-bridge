@@ -1,5 +1,7 @@
 """Route only a muted media element to a pipe. No sound device access."""
 import base64
+import random
+from vk_player import invoke, change_track
 import queue
 import threading
 from timeline import Timeline, sponsor_data, public_times
@@ -15,15 +17,18 @@ import time
 # Only the player tab is visited. No access to cookies, history or login forms.
 PULL = r"""
 const probe = arguments[0], vk=arguments[4];
-const vkPage=location.origin==='https://vk.ru' && location.pathname==='/music';
+const vkPage=location.origin==='https://vk.ru' && /^\/(?:music|audios-?\d+)$/.test(location.pathname);
 if (vk ? !vkPage : probe ? location.protocol !== 'file:' :
     (location.origin !== 'https://www.youtube.com' || location.pathname !== '/watch')) return null;
 const el = vk ? window.orionMusic : document.querySelector(probe ? 'audio' : 'video.html5-main-video');
+if (vk && (window.orionPipe?.finished || window.orionPipe?.el.ended)) return {done:true,muted:true};
 if (!el || el.readyState < 1) return null;
 if (el.mediaKeys) return {error:true};
 el.muted = true;
 const video = probe ? "" : new URL(location.href).searchParams.get("v");
-if (!probe && !vk && video !== arguments[2]) return {error:true};
+// geckodriver navigates asynchronously. Ignore the previous document
+// until the requested watch page arrives. Never capture a mismatched ID.
+if (!probe && !vk && video !== arguments[2]) return null;
 if (arguments[3] !== null && !window.orionPipe) {
   // Restore before capture so no audio from the beginning enters the pipe.
   if (!Number.isFinite(el.duration) || el.duration <= arguments[3]) return null;
@@ -50,7 +55,12 @@ if (!window.orionPipe || window.orionPipe.el !== el) {
   rec.onerror=()=>{pipe.error=true};
   rec.onstop=()=>{pipe.done=true};
   rec.start(160);
-  el.addEventListener("ended",()=>{if(rec.state==="recording")rec.stop()},{once:true});
+  el.addEventListener("ended",()=>{
+    if(window.orionPipe===pipe){
+      pipe.finished=true;
+      if(rec.state==="recording")rec.stop();
+    }
+  },{once:true});
   el.addEventListener("volumechange",()=>{if(!el.muted)el.muted=true});
   pipe.lastPlay = 0;
   pipe.attempts = 0;
@@ -61,7 +71,7 @@ const p=window.orionPipe;
 // Retry the ordinary play action only during startup of accessible media.
 if (el.paused && !el.ended && el.readyState >= 2 && performance.now() < p.retryUntil &&
     p.attempts < 4 && (p.attempts===0 || performance.now()-p.lastPlay > 650) &&
-    !document.querySelector("ytd-player-error-message-renderer, .ytp-error, [role=dialog][aria-modal=true]")) {
+    (vk || !document.querySelector("ytd-player-error-message-renderer, .ytp-error, [role=dialog][aria-modal=true]"))) {
   p.lastPlay = performance.now();
   p.attempts++;
   el.play().catch(()=>{if(p.attempts>=4) p.error=true});
@@ -127,6 +137,11 @@ class Firefox:
         self.autoskips=0
         self.video=""
         self.vk=None
+        self.mode = ""
+        self.index = self.last_index = self.count = 0
+        self.history, self.forward = [], []
+        self.pending = None
+        self.shuffle = self.repeat = False
         self.resume_at=None
         self.park_until=0
 
@@ -186,13 +201,16 @@ class Firefox:
             raise ValueError("Invalid media URL")
         if not self.probe:
             self.video=url[-11:]
+            self.segments, self.lines = [], []
             self.resume_at=resume_at
             def lookup():
-                self.segments=sponsor_data(url)
+                segments=sponsor_data(url)
+                if self.video == url[-11:]:
+                    self.segments = segments
             threading.Thread(target=lookup,daemon=True).start()
             def metadata():
                 rows=public_times(url)
-                if len(rows)>len(self.lines):
+                if self.video == url[-11:] and len(rows)>len(self.lines):
                     self.lines=rows
             threading.Thread(target=metadata,daemon=True).start()
         self.request("POST",self.session+"/url",{"url":url})
@@ -206,6 +224,86 @@ class Firefox:
             self.commands.put_nowait((text,callback))
         except queue.Full:
             callback("busy")
+
+    def step(self, direction, automatic=False):
+        if self.probe:
+            return False
+        if self.vk:
+            if automatic and self.mode == "track":
+                return False
+            if direction < 0 and self.history:
+                target = self.history[-1]
+            elif direction > 0 and self.shuffle and self.count > 1:
+                target = (self.index + random.randrange(1, self.count)) % self.count
+            else:
+                target = self.index + direction
+            if not change_track(self, target):
+                if not self.repeat or direction < 0 or not change_track(self, 0):
+                    return False
+            if direction > 0:
+                self.history.append(self.last_index)
+                self.history = self.history[-100:]
+            elif self.history:
+                self.history.pop()
+            self.last_index = self.index
+        else:
+            if automatic:
+                return False
+            if direction < 0:
+                if not self.history:
+                    return False
+                target = self.history.pop()
+                self.forward.append(self.video)
+            else:
+                if self.forward:
+                    target = self.forward.pop()
+                else:
+                    target = invoke(self, r"""
+                    if(location.origin!=='https://www.youtube.com')return null;
+                    const links=document.querySelectorAll('a.ytp-next-button[href],#related a[href*="/watch?"],ytd-compact-video-renderer a[href*="/watch?"]');
+                    for(const a of links){
+                      const u=new URL(a.href),v=u.searchParams.get("v");
+                      if(u.origin===location.origin && u.pathname==='/watch' && v!==arguments[0] &&
+                         /^[a-zA-Z0-9_-]{11}$/.test(v||''))return v;
+                    }
+                    return null;
+                    """, self.video)
+                    if not target:
+                        return False
+                self.history.append(self.video)
+                self.history = self.history[-100:]
+            invoke(self, """const p=window.orionPipe; if(p){
+                p.el.pause(); if(p.rec.state!=='inactive')p.rec.stop(); p.track.stop();
+                delete window.orionPipe;
+            }""")
+            self.visit("https://www.youtube.com/watch?v="+target)
+        self.timeline = self.signature = self.resume_at = None
+        self.manual_until = 0
+        return True
+
+    def transport(self):
+        if self.pending is None:
+            try:
+                self.pending = self.commands.get_nowait()
+            except queue.Empty:
+                return False
+        text, callback = self.pending
+        if text in ("@next", "@previous"):
+            self.pending = None
+            changed = self.step(1 if text == "@next" else -1)
+            callback("moved" if changed else "end")
+            return changed
+        if text in ("@shuffle", "@ordered", "@repeat", "@normal"):
+            self.pending = None
+            if not self.vk:
+                callback("unsupported")
+            else:
+                if text in ("@shuffle", "@ordered"):
+                    self.shuffle = text == "@shuffle"
+                else:
+                    self.repeat = text == "@repeat"
+                callback("moved")
+        return False
 
     def navigate(self, value):
         length=value.get("length")
@@ -223,16 +321,21 @@ class Firefox:
         callback=None
         target=current
         try:
-            text,callback=self.commands.get_nowait()
+            text,callback=self.pending or self.commands.get_nowait()
+            self.pending = None
         except queue.Empty:
             if time.monotonic()>=self.manual_until:
                 target=self.timeline.after_skips(current)
         else:
+            if text.startswith('@') and text not in ('@state','@bookmark'):
+                self.pending = (text, callback)
+                return
             if text in ("@state","@bookmark"):
                 if text=="@bookmark":
                     self.park_until=time.monotonic()+3
                 chapter=next((m.title for m in reversed(self.timeline.marks) if m.start<=current),"")
-                callback({"status":"playing" if value.get("active") else "buffering",
+                extra = {"mode": self.mode, "index": self.index} if self.vk else {}
+                callback({**extra,"status":"playing" if value.get("active") else "buffering",
                           "video":self.video,"vk":self.vk or "","title":value.get("title","")[:160],
                           "channel":value.get("channel","")[:80],"chapter":chapter[:120],
                           "position":round(current,3),"duration":round(length,3)})
@@ -255,6 +358,12 @@ class Firefox:
         poll_at=0
         deadline = time.monotonic() + 22
         while not stop.is_set() and time.monotonic() < deadline:
+            if self.transport():
+                yield None  # The next MediaRecorder starts a fresh Ogg stream.
+                previous_position = None
+                poll_at = 0
+                deadline = time.monotonic() + 16
+                continue
             poll=time.monotonic()>=poll_at
             value = self.request("POST",self.session+"/execute/sync",{"script":PULL,"args":[self.probe,poll,self.video,self.resume_at,bool(self.vk)]})
             if value:
@@ -274,10 +383,15 @@ class Firefox:
                 for packet in value.get("data", []):
                     yield base64.b64decode(packet, validate=True)
                 if value.get("done"):
-                    return
+                    if not self.step(1, automatic=True):
+                        return
+                    yield None
+                    previous_position = None
+                    poll_at = 0
+                    deadline = time.monotonic() + 16
             stop.wait(.09)
         if not stop.is_set():
-            raise RuntimeError("No playback from YouTube")
+            raise RuntimeError("No playback from browser")
 
     def suspend(self):
         # Tear down capture before retaining a muted, paused tab. A new
@@ -310,6 +424,7 @@ class Firefox:
         if not self.request("POST",self.session+"/execute/sync",{"script":script,"args":[self.video,position,bool(self.vk)]}):
             return False
         self.commands=queue.Queue(maxsize=1)
+        self.pending=None
         self.resume_at=position
         return True
 

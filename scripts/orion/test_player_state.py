@@ -33,12 +33,14 @@ class StateTest(unittest.TestCase):
         with patch("firefox_player.local_port", return_value=1234):
             browser = Firefox(None)
         browser.video, browser.vk = "123456789ab", "artist song"
+        browser.mode, browser.index = "album", 4
         results = []
         browser.seek("@bookmark", results.append)
         browser.navigate({"seconds": 32.5, "length": 290, "active": True,
                           "title": "Artist — Song", "chapters": []})
         self.assertEqual(results, [{"status": "playing", "video": browser.video,
-                                    "vk": "artist song", "title": "Artist — Song",
+                                    "vk": "artist song", "mode": "album", "index": 4,
+                                    "title": "Artist — Song",
                                     "channel": "", "chapter": "", "position": 32.5, "duration": 290}])
         self.assertGreater(browser.park_until, time.monotonic())
 
@@ -73,6 +75,37 @@ class StateTest(unittest.TestCase):
         timer.call_args.args[1](*timer.call_args.kwargs["args"])
         last.close.assert_called_once()
         self.assertIsNone(desktop.idle)
+
+    @patch("firefox_player.change_track")
+    def test_vk_tracks_keep_order_and_single_tracks_end(self, change):
+        with patch("firefox_player.local_port", return_value=1234):
+            browser = Firefox(None)
+        browser.vk, browser.mode = "track", "track"
+        self.assertFalse(browser.step(1, automatic=True))
+        change.assert_not_called()
+        browser.mode = "album"
+
+        def go(b, target):
+            b.index = target
+            return True
+
+        change.side_effect = go
+        self.assertTrue(browser.step(1, automatic=True))
+        self.assertEqual(browser.index, 1)
+        self.assertTrue(browser.step(-1))
+        self.assertEqual(browser.index, 0)
+        self.assertFalse(browser.history)
+
+    def test_queue_action_arriving_between_polls(self):
+        with patch("firefox_player.local_port", return_value=1234):
+            browser = Firefox(None)
+        results = []
+        browser.seek("@next", results.append)
+        browser.navigate({"seconds": 1.5, "length": 240, "active": True})
+        with patch.object(browser, "step", return_value=True) as step:
+            self.assertTrue(browser.transport())
+            step.assert_called_once_with(1)
+        self.assertEqual(results, ["moved"])
 
     def test_resume_rejects_bad_bookmarks_before_open(self):
         desktop = Desktop(None, None, False)

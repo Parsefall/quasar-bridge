@@ -382,6 +382,7 @@ func main() {
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
 			n.MediaCommand = assistant.MediaCommand
+			n.OwnsPlayback = assistant.OwnsPlayback
 			n.VoiceCommand = func(ctx context.Context, text string) (string, bool) {
 				answer, handled := live.handle(ctx, text)
 				if handled && voiceAction(text) == "start" {

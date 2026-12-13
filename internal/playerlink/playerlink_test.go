@@ -182,3 +182,17 @@ func TestOrionVKProtocol(t *testing.T) {
 		}
 	}
 }
+
+func TestOrionModes(t *testing.T) {
+	for _, r := range []Request{{Mode: "album", Query: "yt"}, {VK: "library", Mode: "other"}, {VK: "library", Index: 2}, {VK: "library", Mode: "library", Index: -1, Video: "123456789ab", Position: new(3.0)}} {
+		if r.valid() {
+			t.Fatal(r)
+		}
+	}
+	for _, mode := range []string{"track", "search", "album", "library", "library_album"} {
+		s := State{Status: "playing", VK: "music", Mode: mode, Index: 21, Video: "123456789ab", Position: 12, Duration: 31}
+		if !s.CanResume() {
+			t.Fatal(s)
+		}
+	}
+}

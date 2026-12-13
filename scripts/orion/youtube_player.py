@@ -5,6 +5,7 @@ import contextlib
 import time
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import queue
 from firefox_player import Firefox
 from vk_player import visit_music
 import http.client
@@ -90,7 +91,25 @@ class Desktop:
                 self.idle.close()
                 self.idle = self.expiry = None
 
-    def open(self, query=None, *, video=None, position=None, vk=None):
+    @staticmethod
+    def new_encoder():
+        # Encoded audio arrives over a private pipe. No sound card, microphone
+        # or system mixer is opened by the companion.
+        return subprocess.Popen(
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-loglevel", "error",
+             "-f","ogg","-probesize","4096","-analyzeduration","0","-i","pipe:0",
+             "-vn","-ar","44100","-ac","2","-codec:a","libmp3lame",
+             "-b:a","192k","-id3v2_version","0","-map_metadata","-1","-write_xing","0","-flush_packets","1","-f","mp3","pipe:1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def open(self, query=None, *, video=None, position=None, vk=None, mode="", index=None):
+        if (mode or index is not None) and not vk:
+            raise ValueError("Invalid source")
+        if vk:
+            mode = mode or "track"
+            if mode not in ("track", "search", "album", "library", "library_album") or query is not None:
+                raise ValueError("Invalid VK mode")
         if video is not None:
             if (query is not None or not isinstance(video,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{11}",video)
                     or type(position) not in (int,float) or not 0 <= position < 604800):
@@ -100,7 +119,7 @@ class Desktop:
         check_profile(self.root)
         begin = time.monotonic()
         self.browser = self.take_idle(video)
-        if self.browser and self.browser.vk != vk:
+        if self.browser and (self.browser.vk != vk or self.browser.mode != mode):
             self.browser.close()
             self.browser = None
         if self.browser:
@@ -117,67 +136,87 @@ class Desktop:
                 search = None if self.probe or video or vk else pool.submit(find_video, query)
                 self.browser.warm()
                 if vk:
-                    visit_music(self.browser, vk, position)
+                    visit_music(self.browser, vk, position, mode, (index or 0) if video else None)
+                    self.browser.last_index = self.browser.index
                 elif video:
                     self.browser.visit("https://www.youtube.com/watch?v="+video,position)
                 else:
                     self.browser.visit("" if self.probe else search.result())
         check_profile(self.root)
-        self.stopped.clear()
-        self.ready.clear()
-        self.claimed.clear()
-        # Encoded audio arrives over a private pipe. No sound card, microphone
-        # or system mixer is opened by the companion.
-        self.encoder = subprocess.Popen(
-            [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-loglevel", "error",
-             "-f","ogg","-probesize","4096","-analyzeduration","0","-i","pipe:0",
-             "-vn","-ar","44100","-ac","2","-codec:a","libmp3lame",
-             "-b:a","192k","-id3v2_version","0","-map_metadata","-1","-write_xing","0","-flush_packets","1","-f","mp3","pipe:1"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+        self.stopped = threading.Event()
+        self.ready = threading.Event()
+        self.claimed = threading.Event()
+        self.encoders = queue.Queue()
+        self.capturing = False
+        self.finished = threading.Event()
+        self.encoder = self.new_encoder()
         self.reader = threading.Thread(target=self.read_tab, args=(self.browser,self.encoder), daemon=True)
         self.worker = threading.Thread(target=self.pump, args=(self.encoder, warm or bool(vk)), daemon=True)
         self.reader.start()
         self.worker.start()
         # The station times out on an HTTP response without audio. Hold the
         # handoff until Firefox has decoded media and we have a short pre-roll.
-        if not self.ready.wait(max(0, (18 if vk else 9.5)-(time.monotonic()-begin))):
-            raise RuntimeError("No audio ready")
+        while not self.ready.wait(.1):
+            if self.finished.is_set() or time.monotonic() - begin > 19:
+                raise RuntimeError("No audio ready")
         print("MP3 ready in %.2fs" % (time.monotonic()-begin), flush=True)
 
     def start(self):
         if not self.worker or not self.ready.is_set():
             raise RuntimeError("No preloaded audio")
+        self.capturing = True
         self.claimed.set()
 
     def read_tab(self, browser, encoder):
         try:
-            with encoder.stdin as stream:
-                for packet in browser.packets(self.stopped):
-                    stream.write(packet)
-                    stream.flush()
+            for packet in browser.packets(self.stopped):
+                if self.stopped.is_set():
+                    break
+                if packet is None:
+                    # Each new MediaRecorder has a new Ogg logical stream.
+                    # Drain the previous encoder; keep the HTTP/MP3 stream.
+                    encoder.stdin.close()
+                    encoder = self.new_encoder()
+                    self.encoder = encoder
+                    self.encoders.put(encoder)
+                else:
+                    encoder.stdin.write(packet)
+                    encoder.stdin.flush()
         except (ValueError, KeyError, OSError, RuntimeError, http.client.HTTPException):
             if not self.stopped.is_set():
-                print("No player audio. Check account or video availability.", flush=True)
+                print("No player audio. Check account or media availability.", flush=True)
+        finally:
+            with contextlib.suppress(ValueError, OSError):
+                encoder.stdin.close()
+            self.encoders.put(None)
 
     def pump(self, encoder, warm=False):
         volume = 0
         try:
-            data = encoder.stdout.read(8192 if warm else 32768)
-            if not data:
-                return
-            self.ready.set()
-            if not self.claimed.wait(13) or self.stopped.is_set():
-                return
-            while data:
-                volume += len(data)
-                for i in range(0,len(data),4096):
-                    self.send("audio " + base64.b64encode(data[i:i+4096]).decode("ascii"))
-                data = encoder.stdout.read(4096)
-            self.send("end")
-        except (BrokenPipeError, OSError, ValueError):
+            while encoder is not None:
+                data = encoder.stdout.read(8192 if warm else 32768)
+                if data:
+                    self.ready.set()
+                    if not self.claimed.wait(13) or self.stopped.is_set():
+                        return
+                while data and not self.stopped.is_set():
+                    volume += len(data)
+                    for i in range(0,len(data),4096):
+                        self.send("audio " + base64.b64encode(data[i:i+4096]).decode("ascii"))
+                    data = encoder.stdout.read(4096)
+                encoder.stdout.close()
+                if self.stopped.is_set():
+                    break
+                encoder.wait(timeout=2)
+                encoder = self.encoders.get(timeout=18)
+                warm = True
+        except (BrokenPipeError, OSError, ValueError, queue.Empty, subprocess.TimeoutExpired):
             return
         finally:
+            self.finished.set()
+            if self.capturing:
+                with contextlib.suppress(BrokenPipeError, OSError, ValueError):
+                    self.send("end")
             print("Stream ended, bytes:", volume, flush=True)
 
     def stop(self, allow_idle=False):
@@ -187,10 +226,10 @@ class Desktop:
         if self.encoder and self.encoder.poll() is None:
             self.encoder.terminate()
             self.encoder.wait(timeout=3)
-        if self.worker:
-            self.worker.join(timeout=3)
         if self.reader:
             self.reader.join(timeout=4)
+        if self.worker:
+            self.worker.join(timeout=3)
         if (allow_idle and self.browser and self.reader and not self.reader.is_alive()
                 and time.monotonic() < self.browser.park_until):
             with contextlib.suppress(ValueError, OSError, RuntimeError, http.client.HTTPException):
@@ -217,10 +256,23 @@ def run(args):
     if not args.key:
         raise ValueError("Supply the SSH key path")
     cmd = [args.ssh, "-T", "-p", str(args.port), "-i", str(args.key),
-           "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
+           "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
            "-o", "ClearAllForwardings=yes", "-o", "ServerAliveInterval=20",
            "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=8",
            "root@" + args.host, BRIDGE + " -youtube-relay"]
+    # Retry only an established relay's application error. A user stopping
+    # ssh, loss of pairing, failed startup or logout must remain final.
+    for attempt in range(3):
+        code = paired_session(args, cmd)
+        if code != 1 or args.tone_test or args.pair_test:
+            return
+        if attempt < 2:
+            print("Relay ended unexpectedly, reconnecting.", flush=True)
+            time.sleep(1 + attempt)
+    raise RuntimeError("The station relay repeatedly stopped")
+
+
+def paired_session(args, cmd):
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           encoding="utf-8", bufsize=1) as proc:
         desktop = Desktop(args.player, proc.stdin, args.tone_test)
@@ -236,8 +288,8 @@ def run(args):
                     if isinstance(obj, dict) and list(obj) == ["query"]:
                         desktop.open(obj["query"])
                         desktop.send("opened")
-                    elif isinstance(obj, dict) and set(obj) in ({"vk"}, {"vk", "video", "position"}) and obj["vk"]:
-                        desktop.open(vk=obj["vk"], video=obj.get("video"), position=obj.get("position"))
+                    elif isinstance(obj, dict) and obj.get("vk") and set(obj) <= {"vk", "mode", "index", "video", "position"}:
+                        desktop.open(**obj)
                         desktop.send("opened")
                     elif isinstance(obj,dict) and set(obj)=={"close_video"}:
                         desktop.close_idle(obj["close_video"])
@@ -264,7 +316,7 @@ def run(args):
                 except (ValueError, OSError, RuntimeError, KeyError, http.client.HTTPException, subprocess.SubprocessError):
                     desktop.stop()
                     desktop.send("failed")
-                    print("Could not open YouTube.", flush=True)
+                    print("Could not open requested media.", flush=True)
         finally:
             desktop.stop()
             proc.stdin.close()
@@ -272,6 +324,7 @@ def run(args):
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.terminate()
+        return proc.returncode
 
 
 if __name__ == "__main__":

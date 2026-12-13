@@ -49,7 +49,7 @@ func resolveQuery(ctx context.Context, resolver bridge.Resolver, queue *assistan
 		return nil
 	})
 	resolution, err := resolver.Resolve(sound.WithMediaInput(sound.SimulateMedia(ctx), text), text)
-	if err == nil && resolution.Route == "yandex_music" {
+	if err == nil && (resolution.Route == "yandex_music" || resolution.Route == "station_alarm") {
 		return queryResolution{Resolution: resolution, PlaybackSimulated: true}, ctx.Err()
 	}
 	if err == nil && resolution.Route == "yandex" {

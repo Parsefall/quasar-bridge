@@ -208,3 +208,43 @@ func TestOrionVKBookmarkAndAlarmPriority(t *testing.T) {
 	localStreams.paused = nil
 	localStreams.mu.Unlock()
 }
+
+func TestOrionStationTransport(t *testing.T) {
+	for s, want := range map[string]string{"Алиса, назад!": "previous", "переключи трек": "next", "пропусти": "next", "следующая станция": "next", "перемешай": "shuffle", "отключи повтор": "normal", "включи повтор": "repeat", "продолжи вк музыку": "resume", "закрой вк": "close_vk", "перемотай на минуту назад": "", "включи альбом сначала группы Кино": ""} {
+		if got := transportAction(s); got != want {
+			t.Errorf("%s => %s, expected %s", s, got, want)
+		}
+	}
+	m := &mediaStreams{current: &streamTicket{active: true, station: &radioCatalog[0]}}
+	defer m.closeLocked()
+	var output sound.Request
+	ctx := sound.WithPlayer(t.Context(), func(_ context.Context, r sound.Request) error { output = r; return nil })
+	for _, step := range []struct {
+		action string
+		index  int
+	}{{"previous", len(radioCatalog) - 1}, {"next", 0}, {"next", 1}} {
+		if _, ok := m.control(ctx, step.action, nil); !ok || output.Title != radioCatalog[step.index].Name {
+			t.Fatal(step.action, output.Title)
+		}
+	}
+}
+
+func TestOrionExternalEndGuardsAgainstAutoNext(t *testing.T) {
+	StopMedia()
+	defer StopMedia()
+	ticket := &streamTicket{active: true}
+	localStreams.mu.Lock()
+	localStreams.current = ticket
+	localStreams.mu.Unlock()
+	if !OwnsPlayback() {
+		t.Fatal("unprotected active stream")
+	}
+	localStreams.retire(ticket)
+	if !OwnsPlayback() {
+		t.Fatal("unprotected stream end")
+	}
+	StopMedia()
+	if OwnsPlayback() {
+		t.Fatal("explicit native handoff still blocked")
+	}
+}

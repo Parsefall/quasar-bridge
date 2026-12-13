@@ -317,6 +317,8 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 				return nil, errors.New("invalid player response")
 			}
 			value = mediaAction{answer: answer}
+		case "station_alarm":
+			value = mediaAction{alarm: true}
 		case "play_yandex_music":
 			if !sound.Simulated(ctx) {
 				StopMedia()
@@ -324,7 +326,7 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 			value = mediaAction{yandex: true}
 		case "play_radio":
 			value = mediaAction{answer: "Включаю радио."}
-		case "play_vk_music":
+		case "play_vk_album", "play_vk_library_album", "play_vk_library", "play_vk_search", "play_vk_music":
 			value = mediaAction{answer: "Включаю VK Музыку."}
 		case "play_youtube":
 			value = mediaAction{answer: "Открываю YouTube на компьютере."}

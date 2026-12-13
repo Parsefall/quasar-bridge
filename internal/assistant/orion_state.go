@@ -183,6 +183,26 @@ func transportAction(raw string) string {
 		return "close_youtube"
 	case "останови радио", "останови видео", "выключи видео", "выключи воспроизведение":
 		return "stop"
+	case "следующая", "переключи", "скип", "скипни", "пропусти", "пропусти трек", "следующее видео", "следующий ролик", "следующую", "следующая станция", "следующую станцию", "переключи трек", "следующий трек в вк", "дальше на ютубе":
+		return "next"
+	case "предыдущая", "предыдущую", "верни предыдущий", "верни предыдущую", "предыдущее видео", "предыдущий ролик", "предыдущая станция", "предыдущую станцию", "вернись назад":
+		return "previous"
+	case "с начала", "заново", "включи заново", "повтори песню", "повтори трек сначала", "начни заново":
+		return "restart"
+	case "перемешай", "перемешай треки", "вперемешку", "играй вперемешку", "включи перемешивание", "включи случайный порядок":
+		return "shuffle"
+	case "по порядку", "играй по порядку", "выключи перемешивание", "отключи перемешивание":
+		return "ordered"
+	case "по кругу", "повторяй плейлист", "включи повтор", "включи повтор очереди":
+		return "repeat"
+	case "отключи повтор", "выключи повтор", "убери повтор":
+		return "normal"
+	case "закрой вк", "закрой вк музыку", "останови вк", "выключи вк", "выключи вк музыку", "останови вк музыку":
+		return "close_vk"
+	case "поставь вк на паузу", "пауза в вк", "поставь радио на паузу":
+		return "pause"
+	case "продолжи вк", "продолжи вк музыку", "продолжай вк", "воспроизведи", "играй дальше":
+		return "resume"
 	case "поставь лайк", "поставь дизлайк":
 		return "rating"
 	}
@@ -263,8 +283,14 @@ func (m *mediaStreams) park(ctx context.Context, t *streamTicket, b *bookmark, r
 
 func (m *mediaStreams) control(ctx context.Context, action string, read func(context.Context) playerlink.State) (string, bool) {
 	youtubeOnly := action == "close_youtube"
-	if youtubeOnly {
+	vkOnly := action == "close_vk"
+	if youtubeOnly || vkOnly {
 		action = "stop"
+	}
+	if sound.Shortcut(ctx) && (action == "next" || action == "previous" || action == "restart" || action == "shuffle" || action == "ordered" || action == "repeat" || action == "normal") {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2300*time.Millisecond)
+		defer cancel()
 	}
 	if ctx.Err() != nil && !(sound.Shortcut(ctx) && (action == "pause" || action == "stop")) {
 		return "Запрос отменён.", true
@@ -276,7 +302,14 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 	m.mu.Lock()
 	t, b := m.current, m.paused
 	if t == nil && b == nil {
+		recent := time.Now().Before(m.guardedUntil)
 		m.mu.Unlock()
+		if vkOnly {
+			return "ВК уже закрыт.", true
+		}
+		if recent && action != "stop" {
+			return "Воспроизведение завершилось.", true
+		}
 		if youtubeOnly {
 			return "Ютуб уже закрыт.", true
 		}
@@ -285,6 +318,9 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 	isRadio := (t != nil && t.station != nil) || (t == nil && b.station != nil)
 	m.mu.Unlock()
 	isVK := (t != nil && t.vk) || (t == nil && b.state.VK != "")
+	if vkOnly && !isVK {
+		return "ВК уже закрыт.", true
+	}
 	if youtubeOnly && (isRadio || isVK) {
 		return "Ютуб уже закрыт.", true
 	}
@@ -332,23 +368,52 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 				return failure, true
 			}
 		}
-		if err := m.open(ctx, b.station, "", b, b.state.VK != ""); err != nil {
+		if err := m.open(ctx, b.station, "", b, b.state.Mode); err != nil {
 			return "Не смогла продолжить. Позиция сохранена, попробуй ещё раз.", true
 		}
 		return "Продолжаю.", true
 	case "rating":
 		return "Для этого источника оценки недоступны.", true
-	case "next", "previous", "restart":
-		if isVK && action != "restart" {
-			return "Сейчас открыт один трек ВК. Назови следующую песню.", true
-		}
-		if isRadio {
-			return "Это прямой эфир. Перемотка недоступна.", true
-		}
+	case "next", "previous", "restart", "repeat", "normal", "shuffle", "ordered":
 		if t == nil {
 			return "Сначала скажи «продолжи».", true
 		}
-		return doSeek(ctx, map[string]string{"next": "следующая глава", "previous": "предыдущая глава", "restart": "начни сначала"}[action])
+		if isRadio {
+			if action != "next" && action != "previous" {
+				return "Это прямой эфир.", true
+			}
+			for i, s := range radioCatalog {
+				if t.station.ID != s.ID {
+					continue
+				}
+				d := 1
+				if action == "previous" {
+					d = -1
+				}
+				next := &radioCatalog[(i+d+len(radioCatalog))%len(radioCatalog)]
+				if err := m.start(ctx, next, ""); err != nil {
+					return "Не удалось переключить станцию.", true
+				}
+				return next.Name, true
+			}
+			return "Станции нет в каталоге.", true
+		}
+		if action == "restart" {
+			return doSeek(ctx, "начни сначала")
+		}
+		switch playerlink.Seek(ctx, "@"+action) {
+		case "moved":
+			return "Готово.", true
+		case "end":
+			if action == "previous" {
+				return "Это начало очереди.", true
+			}
+			return "Это конец очереди.", true
+		case "unsupported":
+			return "Для этого источника такой режим недоступен.", true
+		default:
+			return "Плеер не подтвердил переключение.", true
+		}
 	}
 	return "", false
 }
@@ -363,7 +428,7 @@ func requestedControl(text, action string) bool {
 		return text != "" && !regexpCloseVeto.MatchString(text) && (verb == "" || verb == "stop" || verb == "close_youtube")
 	}
 	switch action {
-	case "pause", "resume", "stop", "next", "previous", "restart":
+	case "pause", "resume", "stop", "next", "previous", "restart", "repeat", "normal", "shuffle", "ordered", "close_vk":
 	default:
 		return false
 	}

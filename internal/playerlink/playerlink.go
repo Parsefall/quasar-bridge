@@ -21,6 +21,8 @@ import (
 const socket = "/data/opt/quasar-bridge/youtube.sock"
 
 type Request struct {
+	Mode       string   `json:"mode,omitempty"`
+	Index      int      `json:"index,omitzero"`
 	VK         string   `json:"vk,omitempty"`
 	CloseVideo string   `json:"close_video,omitempty"`
 	Query      string   `json:"query,omitempty"`
@@ -31,7 +33,18 @@ type Request struct {
 var videoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
 
 func (r Request) valid() bool {
+	if r.VK == "" && (r.Mode != "" || r.Index != 0) {
+		return false
+	}
 	if r.VK != "" {
+		switch r.Mode {
+		case "", "track", "search", "album", "library", "library_album":
+		default:
+			return false
+		}
+		if r.Index < 0 || r.Index > 100000 || r.Video == "" && r.Index != 0 {
+			return false
+		}
 		if !valid(r.VK) || r.Query != "" || r.CloseVideo != "" {
 			return false
 		}
@@ -48,7 +61,7 @@ func (r Request) valid() bool {
 	return r.Query == "" && videoID.MatchString(r.Video) && r.Position != nil && *r.Position >= 0 && *r.Position < 604800
 }
 func (s State) CanResume() bool {
-	return (s.Status == "playing" || s.Status == "buffering") && s.Position < s.Duration && (Request{VK: s.VK, Video: s.Video, Position: &s.Position}).valid()
+	return (s.Status == "playing" || s.Status == "buffering") && s.Position < s.Duration && (Request{Mode: s.Mode, Index: s.Index, VK: s.VK, Video: s.Video, Position: &s.Position}).valid()
 }
 
 // ClosePaused addresses only the idle tab that matches this bookmark.
@@ -66,18 +79,18 @@ func Resume(ctx context.Context, state State) (net.Conn, error) {
 	if !state.CanResume() {
 		return nil, errors.New("нет позиции для продолжения")
 	}
-	return openRequest(ctx, socket, Request{VK: state.VK, Video: state.Video, Position: &state.Position})
+	return openRequest(ctx, socket, Request{Mode: state.Mode, Index: state.Index, VK: state.VK, Video: state.Video, Position: &state.Position})
 }
 
 func valid(q string) bool {
 	return strings.TrimSpace(q) != "" && utf8.ValidString(q) && utf8.RuneCountInString(q) <= 160 && !strings.ContainsAny(q, "/:\\") && strings.IndexFunc(q, unicode.IsControl) < 0
 }
 
-func PlayVK(ctx context.Context, query string) (net.Conn, error) {
+func PlayVK(ctx context.Context, query, mode string) (net.Conn, error) {
 	if !valid(query) {
 		return nil, errors.New("уточни название для VK Музыки")
 	}
-	c, err := openRequest(ctx, socket, Request{VK: query})
+	c, err := openRequest(ctx, socket, Request{Mode: mode, VK: query})
 	if err != nil {
 		return nil, errors.New("не удалось открыть трек VK Музыки на ПК")
 	}
@@ -94,7 +107,7 @@ func openRequest(ctx context.Context, path string, req Request) (net.Conn, error
 	d := net.Dialer{Timeout: time.Second}
 	c, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
-		return nil, errors.New("проигрыватель YouTube на ПК не подключён")
+		return nil, errors.New("проигрыватель на ПК не подключён")
 	}
 
 	stop := context.AfterFunc(ctx, func() { c.Close() })
@@ -117,7 +130,7 @@ func openRequest(ctx context.Context, path string, req Request) (net.Conn, error
 		}
 	}
 	c.Close()
-	return nil, errors.New("ПК не подтвердил открытие YouTube")
+	return nil, errors.New("ПК не подтвердил открытие плеера")
 }
 
 // Relay exits on EOF, including when the SSH client is closed. The parent
@@ -261,20 +274,31 @@ func stream(c net.Conn, input <-chan string, out io.Writer, controlPath string) 
 				}
 				sentStop = true
 				// Drain in-flight packets before accepting any new control messages.
-				timeout := time.After(4 * time.Second)
-				for {
-					select {
-					case line, ok := <-input:
-						if !ok || line == "end" {
-							return nil
-						}
-					case <-timeout:
-						return errors.New("lost desktop")
-					}
-				}
+				return drainAudio(input)
 			}
-		case <-time.After(12 * time.Second):
-			return errors.New("no desktop audio")
+		case <-time.After(18 * time.Second):
+			// A slow tab must not kill the paired SSH helper. End this stream,
+			// wait for its terminal marker and leave the listener available.
+			if _, err := fmt.Fprintln(out, `{"stop":true}`); err != nil {
+				return err
+			}
+			sentStop = true
+			return drainAudio(input)
+		}
+	}
+}
+
+func drainAudio(input <-chan string) error {
+	timeout := time.NewTimer(12 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case line, ok := <-input:
+			if !ok || line == "end" {
+				return nil
+			}
+		case <-timeout.C:
+			return errors.New("lost desktop")
 		}
 	}
 }
