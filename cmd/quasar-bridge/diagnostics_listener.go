@@ -19,12 +19,13 @@ type diagnosticsListener struct {
 	port     int
 	network  bool
 	listener net.Listener
+	listen   func(string, string) (net.Listener, error)
 	server   *http.Server
 	closed   bool
 }
 
 func newDiagnosticsListener(port int, handler http.Handler) *diagnosticsListener {
-	return &diagnosticsListener{port: port, server: &http.Server{
+	return &diagnosticsListener{port: port, listen: net.Listen, server: &http.Server{
 		Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,
 	}}
 }
@@ -43,7 +44,7 @@ func (d *diagnosticsListener) bind(network bool) (net.Listener, error) {
 	if network {
 		host = "0.0.0.0"
 	}
-	return net.Listen("tcp4", net.JoinHostPort(host, strconv.Itoa(d.port)))
+	return d.listen("tcp4", net.JoinHostPort(host, strconv.Itoa(d.port)))
 }
 
 func (d *diagnosticsListener) serve(listener net.Listener) {

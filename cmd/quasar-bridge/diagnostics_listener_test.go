@@ -19,6 +19,17 @@ func TestDiagnosticsListenerRebindsWithoutClosingActiveRequests(t *testing.T) {
 		<-finish
 		_, _ = w.Write([]byte("applied"))
 	}))
+	// Verify the requested interface without exposing the test server
+	// on a LAN or triggering a firewall prompt for each temporary test binary.
+	var hosts []string
+	m.listen = func(network, addr string) (net.Listener, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, host)
+		return net.Listen(network, net.JoinHostPort("127.0.0.1", port))
+	}
 	if err := m.SetNetworkAccess(false); err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +58,8 @@ func TestDiagnosticsListenerRebindsWithoutClosingActiveRequests(t *testing.T) {
 	if err := m.SetNetworkAccess(true); err != nil {
 		t.Fatal(err)
 	}
-	if host, _, _ := net.SplitHostPort(m.Address()); host != "0.0.0.0" {
-		t.Fatalf("network listener not enabled: %s", m.Address())
+	if len(hosts) != 2 || hosts[0] != "127.0.0.1" || hosts[1] != "0.0.0.0" {
+		t.Fatalf("unexpected bind sequence: %v", hosts)
 	}
 	release()
 	if err := <-result; err != nil {
@@ -57,8 +68,8 @@ func TestDiagnosticsListenerRebindsWithoutClosingActiveRequests(t *testing.T) {
 	if err := m.SetNetworkAccess(false); err != nil {
 		t.Fatal(err)
 	}
-	if host, _, _ := net.SplitHostPort(m.Address()); host != "127.0.0.1" {
-		t.Fatalf("loopback access not restored: %s", m.Address())
+	if len(hosts) != 3 || hosts[2] != "127.0.0.1" {
+		t.Fatalf("loopback access not restored: %v", hosts)
 	}
 }
 
