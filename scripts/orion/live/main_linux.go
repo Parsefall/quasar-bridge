@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net"
 	"os"
@@ -117,7 +116,7 @@ func wait(ctx context.Context, pid int, active bool, timeout time.Duration) erro
 		case <-time.After(180 * time.Millisecond):
 		}
 	}
-	return errors.New("client or playback focus timeout")
+	return errVoiceStartup
 }
 
 func start(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -139,11 +138,10 @@ func stop(c *exec.Cmd) {
 	}
 }
 
-func monitor(ctx context.Context, cancel context.CancelFunc, pid int) {
+func monitor(ctx context.Context, cancel context.CancelCauseFunc, pid int, duplex bool) {
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
-	var sent int
-	progress := time.Now()
+	var progress streamProgress
 	for {
 		select {
 		case <-ctx.Done():
@@ -151,13 +149,16 @@ func monitor(ctx context.Context, cancel context.CancelFunc, pid int) {
 		case <-ticker.C:
 		}
 		s, e := control(ctx, "status")
-		if s.Audio.Sent > sent {
-			sent = s.Audio.Sent
-			progress = time.Now()
+		if checkMute() != nil {
+			cancel(errMute)
+			return
 		}
-		if e != nil || s.PID != pid || s.Phase != "active" || !s.Connected || s.Calls != 1 || s.Native.Focus != 1 ||
-			checkMute() != nil || badConnection(s.Audio.Connection.Peer) || badConnection(s.Audio.Connection.ICE) || time.Since(progress) > 15*time.Second {
-			cancel()
+		if active, reason := callState(s, e, pid); !active {
+			cancel(reason)
+			return
+		}
+		if err := progress.check(time.Now(), s.Audio); err != nil && (duplex || !errors.Is(err, errNoUplink)) {
+			cancel(err)
 			return
 		}
 	}
@@ -171,7 +172,7 @@ func badConnection(s string) bool {
 	return false
 }
 
-func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListener) error {
+func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListener, report *callReport) error {
 	if e := checkMute(); e != nil {
 		return e
 	}
@@ -184,7 +185,7 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 		}
 		defer conn.Close()
 	}
-	rec := start(ctx, "/usr/bin/arecord", "-q", "-D", "mics", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "8", "--period-size=480", "--buffer-size=4800")
+	rec := micRecorder(ctx)
 	pipe, e := rec.StdoutPipe()
 	if e != nil {
 		return e
@@ -195,7 +196,9 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 	}
 	defer stop(rec)
 	var raw [rawSize]byte
+	var source micReader
 	p := newProcessor()
+	var health micHealth
 	var sent, blocked, frames int
 	var lastSpeech time.Time
 	defer func() {
@@ -206,7 +209,7 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 		fmt.Println()
 	}()
 	for ctx.Err() == nil {
-		if _, e = io.ReadFull(pipe, raw[:]); e != nil {
+		if e = source.read(pipe, &raw); e != nil {
 			if ctx.Err() != nil {
 				break
 			}
@@ -227,7 +230,7 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 				continue
 			}
 		}
-		pcm, _ := p.frame(&raw)
+		pcm, level := p.frame(&raw)
 		if !talk {
 			if frames == 100 {
 				return nil
@@ -235,6 +238,9 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 			continue
 		}
 		if echo != nil {
+			if report != nil && pcm != (block{}) {
+				report.Input++
+			}
 			pcm, e = echo.process(pcm, time.Since(lastSpeech) < 180*time.Millisecond)
 			if e != nil {
 				if ctx.Err() != nil {
@@ -243,6 +249,20 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 				return e
 			}
 			if e = checkMute(); e != nil {
+				return e
+			}
+			if report != nil {
+				report.Channel = p.selected
+				report.Changes = p.changes
+				report.Frames = frames
+				if pcm != (block{}) {
+					report.Processed++
+				}
+				if frames == 100 || frames%500 == 0 {
+					report.save()
+				}
+			}
+			if e = health.check(level, pcm); e != nil {
 				return e
 			}
 		}
@@ -267,7 +287,10 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 	return nil
 }
 
-func talk(ctx context.Context, length time.Duration, duplex bool) error {
+func talk(ctx context.Context, length time.Duration, duplex bool) (result error) {
+	report := &callReport{Stage: "init"}
+	report.save()
+	defer func() { report.finish(result) }()
 	if e := checkMute(); e != nil {
 		return e
 	}
@@ -309,6 +332,8 @@ func talk(ctx context.Context, length time.Duration, duplex bool) error {
 	// Stop the microphone first. Give the client time to release focus and unlink
 	// its socket even when the session was closed with a signal.
 	daemon := start(context.WithoutCancel(ctx), client, "serve", state)
+	report.Stage = "daemon"
+	report.save()
 	daemon.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root", "ALISA_ICE_BIND_ADDRESS=0.0.0.0", "ALSA_CONFIG_PATH=" + conf, "ALISA_LED_STYLE=red", "XDG_RUNTIME_DIR=/run/pipewire", "PIPEWIRE_RUNTIME_DIR=/run/pipewire"}
 	if e := daemon.Start(); e != nil {
 		return e
@@ -318,6 +343,8 @@ func talk(ctx context.Context, length time.Duration, duplex bool) error {
 	if e := wait(ctx, pid, false, 7*time.Second); e != nil {
 		return e
 	}
+	report.Stage = "connecting"
+	report.save()
 	if _, e := control(ctx, "open"); e != nil {
 		return e
 	}
@@ -326,6 +353,7 @@ func talk(ctx context.Context, length time.Duration, duplex bool) error {
 		defer cancel()
 		s, e := control(cleanup, "status")
 		if e == nil && s.PID == pid {
+			report.clientResult(s)
 			if s.Phase != "idle" {
 				_, _ = control(cleanup, "close")
 				fmt.Printf("call: %+v\n", s.Audio)
@@ -347,12 +375,41 @@ func talk(ctx context.Context, length time.Duration, duplex bool) error {
 	if e := wait(ctx, pid, true, 35*time.Second); e != nil {
 		return e
 	}
+	if echo != nil {
+		report.Stage = "playback"
+		if err := echo.waitReady(ctx); err != nil {
+			return err
+		}
+	}
+	if length == 0 && duplex {
+		report.Stage = "announce"
+		report.save()
+		if err := announce(ctx); err != nil {
+			return err
+		}
+		// The user or server can end the call during the cue.
+		s, err := control(ctx, "status")
+		if active, reason := callState(s, err, pid); !active {
+			return reason
+		}
+		if err := echo.waitReady(ctx); err != nil {
+			return err
+		}
+	}
 	fmt.Println("Voice active")
+	report.Stage = "active"
+	report.save()
 	writeResult("active")
 	callCtx, done := sessionContext(ctx, length)
 	defer done()
-	go monitor(callCtx, done, pid)
-	return capture(callCtx, true, echo, listener)
+	audioCtx, stopAudio := context.WithCancelCause(callCtx)
+	defer stopAudio(nil)
+	go monitor(audioCtx, stopAudio, pid, duplex)
+	err := capture(audioCtx, true, echo, listener, report)
+	if cause := context.Cause(audioCtx); cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
+		return cause
+	}
+	return err
 }
 
 func writeResult(value string) {
@@ -400,7 +457,7 @@ func run() error {
 	case "level":
 		c, stop := context.WithTimeout(ctx, 2500*time.Millisecond)
 		defer stop()
-		return capture(c, false, nil, nil)
+		return capture(c, false, nil, nil, nil)
 	case "conversation":
 		writeResult("opening")
 		err := talk(ctx, 0, true)

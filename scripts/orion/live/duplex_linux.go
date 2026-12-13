@@ -110,11 +110,33 @@ func (a *echoPipe) close() {
 	_ = os.Remove(echoPath)
 }
 
+// A just-opened playback stream may still be filling its initial buffers.
+// Wait for the reference before opening capture, never send uncancelled audio.
+func (a *echoPipe) waitReady(ctx context.Context) error {
+	limit := time.NewTimer(750 * time.Millisecond)
+	defer limit.Stop()
+	for {
+		a.mu.Lock()
+		ready := a.total >= 2 && time.Since(a.written) < 150*time.Millisecond
+		a.mu.Unlock()
+		if ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-limit.C:
+			return errNoPlayback
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func (a *echoPipe) reference() (block, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.total < 2 || time.Since(a.written) > 180*time.Millisecond {
-		return block{}, errors.New("no speaker reference")
+		return block{}, errNoPlayback
 	}
 	// Keep the digital reference just ahead of the sound arriving at the array.
 	// The relative position, not the scheduling of a single read, must stay stable.

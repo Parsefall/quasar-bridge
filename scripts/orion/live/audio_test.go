@@ -53,6 +53,37 @@ func TestMicFormat(t *testing.T) {
 		t.Fatal("audio leaked across gate")
 	}
 }
+func TestRecoverDeadChannel(t *testing.T) {
+	p := newProcessor()
+	for range 20 {
+		p.choose([channels]float64{655, 655, 80, 80})
+	}
+	if p.selected != 0 {
+		t.Fatal("fixture did not start on channel 0")
+	}
+	for range 10 {
+		p.choose([channels]float64{0, 0, 85, 85, 65, 65, 50, 50})
+	}
+	if p.selected != 2 {
+		t.Fatalf("stuck on channel %d", p.selected)
+	}
+	for range 500 {
+		p.choose([channels]float64{0, 0, 24, 24, 865, 865})
+	}
+	if p.selected != 2 {
+		t.Fatal("healthy channel changed during speech")
+	}
+}
+func TestIgnoreStartupClick(t *testing.T) {
+	p := newProcessor()
+	p.choose([channels]float64{18000, 0, 0, 0})
+	for range 5 {
+		p.choose([channels]float64{0, 0, 120, 120})
+	}
+	if p.selected != 2 {
+		t.Fatal("latched on initial transient")
+	}
+}
 func TestSaturation(t *testing.T) {
 	var raw [rawSize]byte
 	for i := range samples * 3 {

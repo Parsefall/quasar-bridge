@@ -42,11 +42,46 @@ func transmitting(flag string) bool {
 
 type processor struct {
 	selected int
-	locked   bool
+	primed   bool
+	weak     int
+	changes  int
+	power    [channels]float64
 	delay    [21]float64
 	coefs    [21]float64
 	dc, gain float64
 	max      [channels]float64
+}
+
+// Ignore one-frame peaks on startup. Once a channel is working, keep it
+// stable for echo cancellation unless it drops out while another is live.
+func (p *processor) choose(levels [channels]float64) {
+	best := 0
+	for i, v := range levels {
+		p.power[i] = .8*p.power[i] + .2*math.Min(v, 32)
+		if p.power[i] > p.power[best] {
+			best = i
+		}
+	}
+	if p.primed {
+		if levels[p.selected] >= 1 && (levels[p.selected] >= 4 || p.power[best] < 16) {
+			p.weak = 0
+			return
+		}
+		p.weak++
+		if p.weak < 8 {
+			return
+		}
+		p.primed = false
+		p.power[p.selected] = 0
+	}
+	if best != p.selected && levels[best] >= 1 {
+		p.clear()
+		p.gain = 6
+		p.selected = best
+		p.changes++
+	}
+	p.primed = p.power[p.selected] >= 8 && levels[p.selected] >= 1
+	p.weak = 0
 }
 
 func newProcessor() *processor {
@@ -82,22 +117,12 @@ func (p *processor) frame(raw *[rawSize]byte) (out [samples * 2]byte, level floa
 		energy[ch] += v * v
 		mean[ch] += v
 	}
-	best := 0
 	for i := range energy {
 		mean[i] /= samples * 3
 		energy[i] = math.Sqrt(math.Max(0, energy[i]/(samples*3)-mean[i]*mean[i]))
-		if energy[i] > energy[best] {
-			best = i
-		}
 		p.max[i] = math.Max(p.max[i], energy[i])
 	}
-	if !p.locked {
-		if best != p.selected {
-			p.clear()
-		}
-		p.selected = best
-		p.locked = energy[best] > 24
-	}
+	p.choose(energy)
 	level = energy[p.selected]
 	var block [samples]float64
 	peak := 1.0
