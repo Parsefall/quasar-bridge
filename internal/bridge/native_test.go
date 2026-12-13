@@ -27,6 +27,7 @@ import (
 	cancellation "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/cancel_request"
 	header "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/common/event_header"
 	continuation "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/continue_request"
+	stat "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/request_stat"
 	tts "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/tts_speak"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
 	server "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/server"
@@ -35,6 +36,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"quasarbridge/internal/llm"
+	"quasarbridge/internal/reply"
 	"quasarbridge/internal/wire"
 )
 
@@ -496,6 +498,36 @@ func TestNativeStreamReuseDoesNotKeepCanceledLocalOwner(t *testing.T) {
 	_ = n.Server(t.Context(), websocket.MessageBinary, audio)
 	if len(down) != 2 {
 		t.Fatal("valid reused stream suppressed by old request")
+	}
+}
+
+func TestVoiceCommandPlaybackStatus(t *testing.T) {
+	discard := func(context.Context, websocket.MessageType, []byte) error { return nil }
+	n := NewNative(t.Context(), discard, discard, nil)
+	defer n.Close()
+	ctx := reply.WithPolicy(t.Context())
+	p := &nativeRequest{ctx: ctx, route: "live"}
+	n.requests["live-input"] = p
+	defer delete(n.requests, "live-input")
+	for _, tc := range []struct {
+		id, end, failure string
+		done             bool
+	}{
+		{"other", "55", "", false},
+		{"live-input", "0", "", false},
+		{"live-input", "56", "cancelled", false},
+		{"live-input", "57", "", true},
+	} {
+		s := &stat.TRequestStat{RequestMessageId: tc.id, Error: &tc.failure,
+			Timestamps: &stat.TRequestStat_TTimestamps{OnSoundPlayerEndTime: &tc.end}}
+		ev := &client.TClientMessage_TEvent{Header: &header.TEventHeader{MessageId: "stats"},
+			Event: &client.TClientMessage_TEvent_RequestStat{RequestStat: s}}
+		if err := n.Client(t.Context(), websocket.MessageBinary, aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: ev}})); err != nil {
+			t.Fatal(err)
+		}
+		if (reply.PlaybackContext(ctx).Err() != nil) != tc.done || reply.DeliveryContext(ctx).Err() != nil {
+			t.Fatalf("unexpected playback state for %+v", tc)
+		}
 	}
 }
 

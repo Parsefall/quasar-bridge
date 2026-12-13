@@ -147,7 +147,20 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		}
 		timestamps := stat.GetTimestamps()
 		reported := func(value string) bool { return value != "" && value != "0" }
-		slog.Info("native_playback_status", "request", requestTag(stat.GetRequestMessageId()), "error_class", kind, "playback_reported", reported(timestamps.GetOnSoundPlayerBeginTime()) || reported(timestamps.GetOnPlayerBegin()), "finished_reported", reported(timestamps.GetOnSoundPlayerEndTime()) || reported(timestamps.GetOnPlayerEnd()))
+		finished := reported(timestamps.GetOnSoundPlayerEndTime()) || reported(timestamps.GetOnPlayerEnd())
+		id := stat.GetRequestMessageId()
+		if id != "" && finished && kind == "none" {
+			n.mu.Lock()
+			p := n.requests[id]
+			if p == nil {
+				p = n.tts[id]
+			}
+			if p != nil && !p.canceled && p.route == "live" {
+				reply.Played(p.ctx)
+			}
+			n.mu.Unlock()
+		}
+		slog.Info("native_playback_status", "request", requestTag(id), "error_class", kind, "playback_reported", reported(timestamps.GetOnSoundPlayerBeginTime()) || reported(timestamps.GetOnPlayerBegin()), "finished_reported", finished)
 	}
 	var req *request.TAliceRequestProto
 	switch f.Kind() {

@@ -45,7 +45,7 @@ func voiceAction(text string) string {
 	switch strings.Join(words, " ") {
 	case "давай поболтаем", "хочу поговорить", "давай поговорим", "давай побазарим", "го поговорим":
 		return "start"
-	case "закрой чат":
+	case "закрой чат", "заверши чат":
 		return "stop"
 	}
 	return ""
@@ -99,16 +99,19 @@ func (v *voiceChat) conversation(ctx, req context.Context, job *voiceJob) {
 		return
 	case <-reply.DeliveryContext(req).Done():
 	}
-	if req.Err() != nil {
-		return
-	}
+	// Opening the voice client takes audio focus away from Alice. Wait for
+	// the speaker to drain the acknowledgement, with a fallback for firmware
+	// that omits playback timestamps.
 	select {
 	case <-ctx.Done():
 		return
+	case <-req.Done():
+		return
+	case <-reply.PlaybackContext(req).Done():
 	case <-time.After(v.delay):
 	}
 	v.mu.Lock()
-	if ctx.Err() != nil || !v.enabled() {
+	if ctx.Err() != nil || req.Err() != nil || !v.enabled() {
 		v.mu.Unlock()
 		return
 	}

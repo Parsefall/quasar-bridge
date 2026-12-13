@@ -15,7 +15,7 @@ func TestVoiceChatPhrases(t *testing.T) {
 			t.Errorf("missed %q", input)
 		}
 	}
-	if voiceAction("Алиса, закрой чат") != "stop" {
+	if voiceAction("Алиса, закрой чат") != "stop" || voiceAction("Алиса, заверши чат!") != "stop" {
 		t.Fatal("missed stop")
 	}
 	for _, input := range []string{"", "Алиса", "дальше", "не хочу поговорить", "хочу поговорить с врачом", "скажи давай поболтаем", "«давай поговорим»", "не закрой чат", "давай поговорим о погоде"} {
@@ -33,6 +33,46 @@ func awaitVoiceEvent(t *testing.T, ch <-chan struct{}) {
 		t.Fatal("missing event")
 	}
 }
+func TestVoiceChatWaitsForPlayback(t *testing.T) {
+	for _, action := range []string{"played", "cancel", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := reply.WithPolicy(ctx)
+			started := make(chan struct{})
+			v := voiceChat{root: t.Context(), enabled: func() bool { return true }, delay: time.Hour,
+				run: func(context.Context) error { close(started); return nil }}
+			v.handle(req, "давай поговорим")
+			v.mu.Lock()
+			job := v.job
+			v.mu.Unlock()
+			reply.Delivered(req)
+			select {
+			case <-started:
+				t.Fatal("took audio focus before playback finished")
+			case <-time.After(25 * time.Millisecond):
+			}
+			switch action {
+			case "played":
+				reply.Played(req)
+				awaitVoiceEvent(t, started)
+			case "cancel":
+				cancel()
+			case "stop":
+				v.handle(t.Context(), "заверши чат")
+			}
+			awaitVoiceEvent(t, job.done)
+			if action != "played" {
+				select {
+				case <-started:
+					t.Fatal("started after cancellation")
+				default:
+				}
+			}
+		})
+	}
+}
+
 func TestVoiceChatLifetime(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	req := reply.WithPolicy(ctx)

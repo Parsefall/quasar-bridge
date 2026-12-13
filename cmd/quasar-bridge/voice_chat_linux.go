@@ -13,7 +13,7 @@ const voiceBinary = voiceDir + "/bin/orion-live"
 const voiceFlag = voiceDir + "/orion-voice-enabled"
 
 func newVoiceChat(ctx context.Context) *voiceChat {
-	return &voiceChat{root: ctx, enabled: voiceEnabled, run: runVoiceChat, delay: 700 * time.Millisecond}
+	return &voiceChat{root: ctx, enabled: voiceEnabled, run: runVoiceChat, delay: 2500 * time.Millisecond}
 }
 
 func voiceEnabled() bool {

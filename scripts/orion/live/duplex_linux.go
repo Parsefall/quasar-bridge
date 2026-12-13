@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"sync"
@@ -27,6 +28,8 @@ type echoPipe struct {
 	total, next            int64
 	written                time.Time
 	jumps, active, overlap int
+	boosted                int
+	gain                   float64
 }
 
 // Stereo 48 kHz reference -> 16 kHz mono. Uses the same 21-tap low-pass as capture.
@@ -165,18 +168,41 @@ func (a *echoPipe) process(in block, playing bool) (out block, e error) {
 	if _, e = io.ReadFull(a.output, out[:]); e != nil {
 		return out, e
 	}
-	if playing {
-		a.active++
-		var power int64
-		for i := range samples {
-			v := int64(int16(binary.LittleEndian.Uint16(out[2*i:])))
-			power += v * v
-		}
-		if power > samples*160*160 {
-			a.overlap++
-		}
-	}
+	a.bargeIn(&out, playing)
 	return out, nil
+}
+
+// Lift soft speech after echo cancellation during a reply. Never boost the
+// raw microphone or the playback reference. Keep a dead band for residual
+// echo, and limit gain by the actual peak of each 10 ms block.
+func (a *echoPipe) bargeIn(out *block, playing bool) {
+	if !playing {
+		a.gain = 1
+		return
+	}
+	a.active++
+	var power int64
+	peak := 1.0
+	for i := range samples {
+		v := int64(int16(binary.LittleEndian.Uint16(out[2*i:])))
+		power += v * v
+		peak = max(peak, math.Abs(float64(v)))
+	}
+	if power <= samples*160*160 {
+		a.gain = 1
+		return
+	}
+	a.overlap++
+	target := min(2.8, 1800/math.Sqrt(float64(power)/samples))
+	a.gain = max(1, min(27000/peak, target, max(1, a.gain)+0.5))
+	if a.gain <= 1 {
+		return
+	}
+	a.boosted++
+	for i := range samples {
+		v := int16(binary.LittleEndian.Uint16(out[2*i:]))
+		binary.LittleEndian.PutUint16(out[2*i:], uint16(int16(math.Round(float64(v)*a.gain))))
+	}
 }
 
 func (a *echoPipe) report() {

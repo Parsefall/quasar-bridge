@@ -12,13 +12,18 @@ type policy struct {
 	suppressed atomic.Bool
 	delivery   context.Context
 	delivered  context.CancelFunc
+	playback   context.Context
+	played     context.CancelFunc
 }
 
 // WithPolicy creates an independent policy for one request. Derived tool and
 // resolver contexts share it, including when a later step returns an error.
 func WithPolicy(ctx context.Context) context.Context {
 	delivery, delivered := context.WithCancel(ctx)
-	return context.WithValue(ctx, policyKey{}, &policy{delivery: delivery, delivered: delivered})
+	playback, played := context.WithCancel(ctx)
+	return context.WithValue(ctx, policyKey{}, &policy{
+		delivery: delivery, delivered: delivered, playback: playback, played: played,
+	})
 }
 
 // SuppressListening retains spoken replies while preventing microphone reopen.
@@ -46,5 +51,20 @@ func DeliveryContext(ctx context.Context) context.Context {
 func Delivered(ctx context.Context) {
 	if p, ok := ctx.Value(policyKey{}).(*policy); ok {
 		p.delivered()
+	}
+}
+
+// PlaybackContext ends when the speaker reports that playback finished, or
+// the request is cancelled. Delivery alone can leave buffered audio playing.
+func PlaybackContext(ctx context.Context) context.Context {
+	if p, ok := ctx.Value(policyKey{}).(*policy); ok {
+		return p.playback
+	}
+	return ctx
+}
+
+func Played(ctx context.Context) {
+	if p, ok := ctx.Value(policyKey{}).(*policy); ok {
+		p.played()
 	}
 }

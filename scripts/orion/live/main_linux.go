@@ -254,6 +254,8 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 			if report != nil {
 				report.Channel = p.selected
 				report.Changes = p.changes
+				report.Playback, report.Overlap = echo.active, echo.overlap
+				report.Boosted, report.Resync = echo.boosted, echo.jumps
 				report.Frames = frames
 				if pcm != (block{}) {
 					report.Processed++
@@ -382,6 +384,15 @@ func talk(ctx context.Context, length time.Duration, duplex bool) (result error)
 		}
 	}
 	if length == 0 && duplex {
+		// If we lose the indicator, stop the call as well.
+		var abort context.CancelCauseFunc
+		ctx, abort = context.WithCancelCause(ctx)
+		defer abort(nil)
+		lightsOff, err := startRing(ctx, abort)
+		if err != nil {
+			return err
+		}
+		defer lightsOff()
 		report.Stage = "announce"
 		report.save()
 		if err := announce(ctx); err != nil {

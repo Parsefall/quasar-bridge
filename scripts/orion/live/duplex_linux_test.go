@@ -2,12 +2,40 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
 	"testing"
 	"time"
 )
+
+func TestBargeInGain(t *testing.T) {
+	a := new(echoPipe)
+	frame := func(level int16, playing bool) int16 {
+		var b block
+		for i := range samples {
+			binary.LittleEndian.PutUint16(b[i*2:], uint16(level))
+		}
+		a.bargeIn(&b, playing)
+		return int16(binary.LittleEndian.Uint16(b[:]))
+	}
+	if frame(600, false) != 600 || frame(45, true) != 45 {
+		t.Fatal("amplified idle or residual echo")
+	}
+	for range 4 {
+		frame(400, true)
+	}
+	if v := frame(-400, true); v != -1120 {
+		t.Fatalf("quiet speech: %d", v)
+	}
+	if frame(140, true) != 140 || frame(30000, true) != 30000 || frame(-32768, true) != -32768 {
+		t.Fatal("changed noise or loud speech")
+	}
+	if frame(400, false) != 400 || a.boosted != 5 {
+		t.Fatal("did not release gain")
+	}
+}
 
 func TestNoConversationTimer(t *testing.T) {
 	ctx, cancel := sessionContext(t.Context(), 0)
