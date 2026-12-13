@@ -47,13 +47,27 @@ func TestOrionStreamTicket(t *testing.T) {
 	}
 }
 
+type notifiedRecorder struct {
+	*httptest.ResponseRecorder
+	first chan struct{}
+}
+
+func (w *notifiedRecorder) Write(b []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(b)
+	select {
+	case w.first <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
 func TestOrionStreamDesktopStop(t *testing.T) {
 	pc, relay := net.Pipe()
 	defer relay.Close()
 	defer pc.Close()
 	p := streamPrefix + "fixture.mp3"
 	m := &mediaStreams{current: &streamTicket{path: p, pc: pc, timer: time.NewTimer(time.Hour)}}
-	w := httptest.NewRecorder()
+	w := &notifiedRecorder{httptest.NewRecorder(), make(chan struct{}, 1)}
 	r := httptest.NewRequest("GET", p, nil)
 	r.RemoteAddr = "127.0.0.1:91"
 	done := make(chan struct{})
@@ -66,6 +80,11 @@ func TestOrionStreamDesktopStop(t *testing.T) {
 	if _, err := io.WriteString(relay, "MP3 payload"); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-w.first:
+	case <-time.After(time.Second):
+		t.Fatal("missing first block")
+	}
 	m.mu.Lock()
 	m.closeLocked()
 	m.mu.Unlock()
@@ -76,5 +95,21 @@ func TestOrionStreamDesktopStop(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "MP3 payload") || m.current != nil {
 		t.Fatal(w.Body.String())
+	}
+}
+
+func TestOrionSeekCommandsRequireActiveYouTube(t *testing.T) {
+	for _, s := range []string{"Алиса, перемотай на начало раунда!", "на начало куплета", "перемотай на 1:38", "следующий раунд", "перейди на следующее выступление", "вперёд на тридцать секунд", "включи второй раунд", "перейди к началу музыки", "начни сначала", "пропусти заставку"} {
+		if mediaSeekText(s) == "" {
+			t.Errorf("not recognized %s", s)
+		}
+		if _, handled := SeekMedia(t.Context(), s); handled {
+			t.Errorf("took control of inactive player for %s", s)
+		}
+	}
+	for _, s := range []string{"дальше", "как перемотать куплет", "не перемотай на начало", "перейди к вопросу", "включи группу крови", "скажи следующий раунд", "сколько длится раунд", "первый закон Ньютона", "вернись к задаче"} {
+		if mediaSeekText(s) != "" {
+			t.Errorf("accidental control %s", s)
+		}
 	}
 }

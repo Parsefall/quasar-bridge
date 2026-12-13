@@ -170,6 +170,13 @@ def run(args):
                     if isinstance(obj, dict) and list(obj) == ["query"]:
                         desktop.open(obj["query"])
                         desktop.send("opened")
+                    elif isinstance(obj,dict) and set(obj)=={"seek","id"}:
+                        def response(status,request_id=obj["id"]):
+                            desktop.send("result "+json.dumps({"id":request_id,"status":status}))
+                        if desktop.browser and desktop.worker:
+                            desktop.browser.seek(obj["seek"],response)
+                        else:
+                            response("offline")
                     elif obj == {"capture": True}:
                         desktop.start()
                     elif obj == {"stop": True}:

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -184,6 +185,71 @@ func (m *mediaStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
-	n, _ := io.Copy(w, src)
+	n, _ := io.Copy(mediaSink{ResponseWriter: w, ctx: ctx}, src)
 	slog.Info("orion_stream_closed", "bytes", n)
+}
+
+var seekSubject = regexp.MustCompile(`(?:раунд|куплет|припев|выступлени|участник|интро|заставк|вступлени|глав[аеуы]|эпизод|песн[ию]|музык[иу]|начал|баттл|судейств|интервью|минут|секунд|час[а-я]*|[0-9]:[0-9]|хайлайт|самое интересное)`)
+
+var seekPattern = regexp.MustCompile(`^(?:перемотай|отмотай|промотай|перемотка|мотай|прокрути|перемести|перемотать|перейди (?:на|к)|переключи(?:сь)? на|пропусти заставку|начни сначала|верни(?:сь)? (?:на|к)|начни (?:с|сначала)|(?:включи|поставь|повтори|пропусти) (?:[а-яё0-9]+ )?(?:раунд|куплет|глав|вступлени|интро|припев|баттл|судейство|интервью|выступлени)|(?:перв[а-я]+|втор[а-я]+|трет[а-я]+|следующ[а-я]+|предыдущ[а-я]+|этот|текущ[а-я]+|[0-9]+) (?:раунд|куплет|глава|припев|выступление)|(?:на |к )?начал[оу] (?:раунда|куплета|музыки|песни|баттла|главы)|(?:назад|впер[её]д) (?:на )?(?:[0-9а-яё]+ ){0,2}(?:секунд[а-я]*|минут[а-я]*))`)
+
+func mediaSeekText(raw string) string {
+	text := strings.TrimPrefix(mediaText(raw), "алиса ")
+	text = strings.TrimPrefix(text, "пожалуйста ")
+	if !seekSubject.MatchString(text) || len(text) > 300 || !seekPattern.MatchString(text) || strings.Contains(text, " не ") || strings.ContainsAny(text, ";/") {
+		return ""
+	}
+	return text
+}
+
+// Only the final voice recognition of this speaker can operate its active
+// stream. No control request or chapter name is submitted to the model.
+func SeekMedia(ctx context.Context, raw string) (string, bool) {
+	text := mediaSeekText(raw)
+	if text == "" {
+		return "", false
+	}
+	localStreams.mu.Lock()
+	t := localStreams.current
+	active := t != nil && t.pc != nil && t.active
+	localStreams.mu.Unlock()
+	if !active {
+		return "", false
+	}
+	switch playerlink.Seek(ctx, text) {
+	case "moved":
+		return "Готово.", true
+	case "end":
+		return "Дальше нет подходящей отметки.", true
+	case "missing":
+		return "Для этого места нет метки. Назови время или скажи, на сколько перемотать.", true
+	case "invalid":
+		return "Уточни время, номер раунда или главу.", true
+	case "range":
+		return "Это за пределами ролика.", true
+	default:
+		return "Плеер не подтвердил перемотку.", true
+	}
+}
+
+// A paused firmware player can retain its socket without consuming data.
+// Bound each write, so cancellation also releases a blocked desktop stream.
+type mediaSink struct {
+	http.ResponseWriter
+	ctx context.Context
+}
+
+func (w mediaSink) Write(b []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	ctl := http.NewResponseController(w.ResponseWriter)
+	_ = ctl.SetWriteDeadline(time.Now().Add(8 * time.Second))
+	n, err := w.ResponseWriter.Write(b)
+	if err == nil {
+		if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+	return n, err
 }

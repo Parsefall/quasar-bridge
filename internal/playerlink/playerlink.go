@@ -11,9 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -63,24 +61,11 @@ func play(ctx context.Context, path, query string) (net.Conn, error) {
 // directory is root-only. Only the selected browser's encoded audio and status cross this channel.
 func Relay(in io.Reader, out io.Writer) error { return relay(socket, in, out) }
 func relay(path string, in io.Reader, out io.Writer) error {
-	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
-		if c, e := net.DialTimeout("unix", path, time.Second); e == nil {
-			c.Close()
-			return errors.New("player already connected")
-		} else if errors.Is(e, syscall.ECONNREFUSED) {
-			if e = os.Remove(path); e != nil {
-				return e
-			}
-		}
-	}
-	l, err := net.Listen("unix", path)
+	l, err := localListener(path)
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	if err = os.Chmod(path, 0600); err != nil {
-		return err
-	}
 	input := make(chan string, 32)
 	go func() {
 		defer l.Close()
@@ -130,7 +115,7 @@ func serve(c net.Conn, input <-chan string, out io.Writer) error {
 			if _, err := io.WriteString(c, "opened\n"); err != nil {
 				return nil
 			}
-			return stream(c, input, out)
+			return stream(c, input, out, socket+".control")
 		} else {
 			_, _ = io.WriteString(c, "failed\n")
 		}
@@ -142,7 +127,7 @@ func serve(c net.Conn, input <-chan string, out io.Writer) error {
 
 // Send audio only while the local speaker player is consuming this request.
 // Stop is explicit so that packets never spill into a subsequent request.
-func stream(c net.Conn, input <-chan string, out io.Writer) error {
+func stream(c net.Conn, input <-chan string, out io.Writer, controlPath string) error {
 	var ack [1]byte
 	if _, err := io.ReadFull(c, ack[:]); err != nil || ack[0] != 'S' {
 		_, err = fmt.Fprintln(out, `{"stop":true}`)
@@ -151,6 +136,20 @@ func stream(c net.Conn, input <-chan string, out io.Writer) error {
 	if _, err := fmt.Fprintln(out, `{"capture":true}`); err != nil {
 		return err
 	}
+	controls := make(chan pending)
+	var wait *pending
+	l, err := localListener(controlPath)
+	if err == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		defer l.Close()
+		go readControls(ctx, l, controls)
+	}
+	defer func() {
+		if wait != nil {
+			wait.c.Close()
+		}
+	}()
 	sentStop := false
 	defer func() {
 		if !sentStop {
@@ -159,9 +158,27 @@ func stream(c net.Conn, input <-chan string, out io.Writer) error {
 	}()
 	for {
 		select {
+		case ctrl := <-controls:
+			if wait != nil {
+				wait.c.Close()
+			}
+			wait = &ctrl
+			b, _ := json.Marshal(ctrl.cmd)
+			if _, err := out.Write(append(b, '\n')); err != nil {
+				return err
+			}
 		case msg, ok := <-input:
 			if !ok || msg == "end" {
 				return nil
+			}
+			if raw, ok := strings.CutPrefix(msg, "result "); ok {
+				var status result
+				if wait != nil && len(raw) < 512 && json.Unmarshal([]byte(raw), &status) == nil && status.ID == wait.cmd.ID {
+					_, _ = fmt.Fprintln(wait.c, raw)
+					wait.c.Close()
+					wait = nil
+				}
+				continue
 			}
 			if !strings.HasPrefix(msg, "audio ") {
 				return errors.New("invalid audio response")

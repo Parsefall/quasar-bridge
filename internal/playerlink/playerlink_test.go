@@ -5,7 +5,9 @@ import (
 	"encoding/json/v2"
 	"io"
 	"net"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOrionRelay(t *testing.T) {
@@ -38,5 +40,62 @@ func TestOrionRelay(t *testing.T) {
 		}
 		b.Close()
 		r.Close()
+	}
+}
+
+func TestOrionControlDuringStream(t *testing.T) {
+	// Both Windows and Linux restrict Unix socket path lengths.
+	path := filepath.Join(t.TempDir(), "seek")
+	if len(path) > 99 {
+		t.Skip("test socket path too long")
+	}
+	a, b := net.Pipe()
+	defer b.Close()
+	in := make(chan string, 5)
+	r, w := io.Pipe()
+	defer r.Close()
+	done := make(chan error, 1)
+	go func() { defer a.Close(); defer w.Close(); done <- stream(a, in, w, path) }()
+	_ = b.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = io.WriteString(b, "S")
+	lines := bufio.NewReader(r)
+	if msg, e := lines.ReadString('\n'); e != nil || msg != "{\"capture\":true}\n" {
+		t.Fatal(e, msg)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		c, e := net.DialTimeout("unix", path, 100*time.Millisecond)
+		if e == nil {
+			c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(e)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	reply := make(chan string, 1)
+	go func() { reply <- requestSeek(t.Context(), path, "перемотай на 1:38") }()
+	line, e := lines.ReadBytes('\n')
+	var cmd control
+	if e != nil || json.Unmarshal(line, &cmd) != nil || cmd.Seek != "перемотай на 1:38" {
+		t.Fatal(e, string(line))
+	}
+	in <- "result {\"id\":\"stale\",\"status\":\"invalid\"}"
+	in <- "result {\"id\":\"" + cmd.ID + "\",\"status\":\"moved\"}"
+	if got := <-reply; got != "moved" {
+		t.Fatal(got)
+	}
+	in <- "audio TUwz"
+	out := make([]byte, 3)
+	if _, e := io.ReadFull(b, out); e != nil || string(out) != "ML3" {
+		t.Fatal(e, string(out))
+	}
+	in <- "end"
+	if line, e := lines.ReadString('\n'); e != nil || line != "{\"stop\":true}\n" {
+		t.Fatal(e, line)
+	}
+	if e := <-done; e != nil {
+		t.Fatal(e)
 	}
 }

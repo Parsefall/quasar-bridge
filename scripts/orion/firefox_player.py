@@ -1,5 +1,8 @@
 """Route only a muted media element to a pipe. No sound device access."""
 import base64
+import queue
+import threading
+from timeline import Timeline, sponsor_data, public_times
 import contextlib
 import http.client
 import json
@@ -39,19 +42,54 @@ if (!window.orionPipe || window.orionPipe.el !== el) {
   el.addEventListener("volumechange",()=>{if(!el.muted)el.muted=true});
   pipe.lastPlay = 0;
   pipe.attempts = 0;
+  pipe.retryUntil = performance.now()+9000;
 }
 const p=window.orionPipe;
 // Some pages replace the initial source or pause at the first frame.
 // Retry the ordinary play action only during startup of accessible media.
-if (el.paused && !el.ended && el.readyState >= 2 && el.currentTime < 8 &&
+if (el.paused && !el.ended && el.readyState >= 2 && performance.now() < p.retryUntil &&
     p.attempts < 4 && (p.attempts===0 || performance.now()-p.lastPlay > 650) &&
     !document.querySelector("ytd-player-error-message-renderer, .ytp-error, [role=dialog][aria-modal=true]")) {
   p.lastPlay = performance.now();
   p.attempts++;
   el.play().catch(()=>{if(p.attempts>=4) p.error=true});
 }
-return {data:p.queue.splice(0,8),done:p.done,error:p.error,muted:el.muted,
+let chapters = [];
+if (!probe && arguments[1]) {
+ const stamp = /\b(?:\d{1,2}:)?\d{1,2}:\d\d\b/;
+ for (const root of document.querySelectorAll('ytd-watch-metadata #description-inline-expander, ytd-watch-metadata #description-text, ytd-video-description-transcript-section-renderer + #description')) {
+   const text = root.querySelector('#attributed-snippet-text,yt-attributed-string') || root;
+   for (const line of (text.textContent||"").split("\n")) {
+     if (line.length<240 && stamp.test(line)) chapters.push(line.trim());
+   }
+ }
+ for(const item of document.querySelectorAll('ytd-macro-markers-list-item-renderer, ytd-chapter-renderer')) {
+   const title=item.querySelector('#title, h4')?.textContent?.trim();
+   const pos=item.querySelector('#time, #time-text, .time')?.textContent?.trim();
+   if(title && stamp.test(pos)) chapters.push((pos+' '+title).slice(0,200));
+ }
+ // Ask the standard chapters panel for its visible labels if the
+ // description contains no usable timestamp list.
+ if (chapters.length<2 && !p.asked && !document.querySelector('[aria-modal=true]')) {
+   const button=document.querySelector('button.ytp-chapter-title, .ytp-chapter-container button');
+   if (button && button.textContent.trim()) {p.asked=true;button.click();}
+ }
+}
+return {chapters:chapters.slice(0,160),seconds:el.currentTime,length:el.duration,data:p.queue.splice(0,8),done:p.done,error:p.error,muted:el.muted,
         active:!el.paused && el.currentTime>0 && !p.track.muted};
+"""
+
+
+MOVE = r"""
+const p=window.orionPipe, t=arguments[0];
+if(!p || !p.el || p.el.ended || p.el.mediaKeys || !Number.isFinite(t) || t<0 ||
+  t>=p.el.duration || (!arguments[1] && location.origin!=='https://www.youtube.com')) return false;
+p.el.muted=true;
+p.el.currentTime=t;
+p.attempts=0;
+p.retryUntil=performance.now()+3500;
+p.el.play().catch(()=>{});
+return Math.abs(p.el.currentTime-t)<1;
 """
 
 
@@ -66,6 +104,12 @@ class Firefox:
         self.root, self.probe = root, probe
         self.proc = self.session = None
         self.port = local_port()
+        self.timeline=self.signature=None
+        self.commands=queue.Queue(maxsize=1)
+        self.segments=[]
+        self.lines=[]
+        self.manual_until=0
+        self.autoskips=0
 
     def request(self, method, path, body=None, timeout=3):
         data = json.dumps(body).encode() if body is not None else None
@@ -121,19 +165,73 @@ class Firefox:
             url = (self.root / "test-player.html").as_uri()
         elif not re.fullmatch(r"https://www\.youtube\.com/watch\?v=[a-zA-Z0-9_-]{11}",url):
             raise ValueError("Invalid media URL")
+        if not self.probe:
+            def lookup():
+                self.segments=sponsor_data(url)
+            threading.Thread(target=lookup,daemon=True).start()
+            def metadata():
+                rows=public_times(url)
+                if len(rows)>len(self.lines):
+                    self.lines=rows
+            threading.Thread(target=metadata,daemon=True).start()
         self.request("POST",self.session+"/url",{"url":url})
 
     def open(self, url):
         self.warm()
         self.visit(url)
 
+    def seek(self, text, callback):
+        try:
+            self.commands.put_nowait((text,callback))
+        except queue.Full:
+            callback("busy")
+
+    def navigate(self, value):
+        length=value.get("length")
+        current=value.get("seconds")
+        if not isinstance(length,(float,int)) or length<=0 or not isinstance(current,(float,int)):
+            return
+        if value.get("chapters"):
+            rows=value["chapters"]
+            if len(rows)>=len(self.lines):
+                self.lines=rows
+        signature=(length,tuple(self.lines),len(self.segments))
+        if self.signature != signature:
+            self.timeline=Timeline(length,self.lines,self.segments)
+            self.signature=signature
+        callback=None
+        target=current
+        try:
+            text,callback=self.commands.get_nowait()
+        except queue.Empty:
+            if time.monotonic()>=self.manual_until:
+                target=self.timeline.after_skips(current)
+        else:
+            status,target=self.timeline.choose(text,current)
+            if status!="moved":
+                callback(status)
+                return
+            self.manual_until=time.monotonic()+5
+        if not callback and target<=current+.04:
+            return
+        # Seek the current media element only. The encoder, SSH session,
+        # playback queue, stream ID and the user's account stay in place.
+        success=self.request("POST",self.session+"/execute/sync",{"script":MOVE,"args":[target,self.probe]})
+        if callback:callback("moved" if success else "failed")
+        elif success:self.autoskips+=1
+
     def packets(self, stop):
+        poll_at=0
         deadline = time.monotonic() + 22
         while not stop.is_set() and time.monotonic() < deadline:
-            value = self.request("POST",self.session+"/execute/sync",{"script":PULL,"args":[self.probe]})
+            poll=time.monotonic()>=poll_at
+            value = self.request("POST",self.session+"/execute/sync",{"script":PULL,"args":[self.probe,poll]})
             if value:
                 if value.get("error") or not value.get("muted"):
                     raise RuntimeError("No accessible muted player")
+                if poll:
+                    poll_at=time.monotonic()+(15 if len(self.lines)>1 else 1.4)
+                self.navigate(value)
                 if value.get("active"):
                     deadline = time.monotonic() + 15
                 for packet in value.get("data", []):
