@@ -1,4 +1,4 @@
-// Package playerlink relays a YouTube search to a paired desktop over the
+// Package playerlink relays YouTube and VK Music requests over the
 // operator's existing SSH connection. No TCP listener or saved search log.
 package playerlink
 
@@ -21,6 +21,7 @@ import (
 const socket = "/data/opt/quasar-bridge/youtube.sock"
 
 type Request struct {
+	VK         string   `json:"vk,omitempty"`
 	CloseVideo string   `json:"close_video,omitempty"`
 	Query      string   `json:"query,omitempty"`
 	Video      string   `json:"video,omitempty"`
@@ -30,6 +31,14 @@ type Request struct {
 var videoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
 
 func (r Request) valid() bool {
+	if r.VK != "" {
+		if !valid(r.VK) || r.Query != "" || r.CloseVideo != "" {
+			return false
+		}
+		if r.Video == "" {
+			return r.Position == nil
+		}
+	}
 	if r.CloseVideo != "" {
 		return videoID.MatchString(r.CloseVideo) && r.Video == "" && r.Query == "" && r.Position == nil
 	}
@@ -39,7 +48,7 @@ func (r Request) valid() bool {
 	return r.Query == "" && videoID.MatchString(r.Video) && r.Position != nil && *r.Position >= 0 && *r.Position < 604800
 }
 func (s State) CanResume() bool {
-	return (s.Status == "playing" || s.Status == "buffering") && s.Position < s.Duration && (Request{Video: s.Video, Position: &s.Position}).valid()
+	return (s.Status == "playing" || s.Status == "buffering") && s.Position < s.Duration && (Request{VK: s.VK, Video: s.Video, Position: &s.Position}).valid()
 }
 
 // ClosePaused addresses only the idle tab that matches this bookmark.
@@ -57,13 +66,23 @@ func Resume(ctx context.Context, state State) (net.Conn, error) {
 	if !state.CanResume() {
 		return nil, errors.New("нет позиции для продолжения")
 	}
-	return openRequest(ctx, socket, Request{Video: state.Video, Position: &state.Position})
+	return openRequest(ctx, socket, Request{VK: state.VK, Video: state.Video, Position: &state.Position})
 }
 
 func valid(q string) bool {
 	return strings.TrimSpace(q) != "" && utf8.ValidString(q) && utf8.RuneCountInString(q) <= 160 && !strings.ContainsAny(q, "/:\\") && strings.IndexFunc(q, unicode.IsControl) < 0
 }
 
+func PlayVK(ctx context.Context, query string) (net.Conn, error) {
+	if !valid(query) {
+		return nil, errors.New("уточни название для VK Музыки")
+	}
+	c, err := openRequest(ctx, socket, Request{VK: query})
+	if err != nil {
+		return nil, errors.New("не удалось открыть трек VK Музыки на ПК")
+	}
+	return c, nil
+}
 func Play(ctx context.Context, query string) (net.Conn, error) { return play(ctx, socket, query) }
 func play(ctx context.Context, path, query string) (net.Conn, error) {
 	return openRequest(ctx, path, Request{Query: query})
@@ -80,7 +99,7 @@ func openRequest(ctx context.Context, path string, req Request) (net.Conn, error
 
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	_ = c.SetDeadline(time.Now().Add(12 * time.Second))
+	_ = c.SetDeadline(time.Now().Add(21 * time.Second))
 	b, err := json.Marshal(req)
 	if err != nil {
 		c.Close()
@@ -143,7 +162,7 @@ func relay(path string, in io.Reader, out io.Writer) error {
 }
 
 func serve(c net.Conn, input <-chan string, out io.Writer) error {
-	_ = c.SetDeadline(time.Now().Add(12 * time.Second))
+	_ = c.SetDeadline(time.Now().Add(21 * time.Second))
 	b, err := bufio.NewReader(io.LimitReader(c, 2048)).ReadBytes('\n')
 	var req Request
 	if err != nil || json.Unmarshal(b, &req, json.RejectUnknownMembers(true)) != nil || !req.valid() {
@@ -168,7 +187,7 @@ func serve(c net.Conn, input <-chan string, out io.Writer) error {
 			_, _ = io.WriteString(c, "failed\n")
 		}
 		return nil
-	case <-time.After(11 * time.Second):
+	case <-time.After(20 * time.Second):
 		return errors.New("player timed out")
 	}
 }

@@ -13,8 +13,8 @@ import (
 	"quasarbridge/internal/sound"
 )
 
-// A bookmark belongs solely to the current in-memory session. It cannot
-// contain a search, URL or model-supplied position.
+// A bookmark belongs solely to the current in-memory session. VK needs
+// the original search to reopen a cold tab. The player supplies the position.
 type bookmark struct {
 	station *station
 	state   playerlink.State
@@ -52,8 +52,14 @@ func mediaLabel(s string) string {
 	return string(runes[:min(len(runes), 160)])
 }
 
-func youtubeInfo(s playerlink.State, paused bool) playbackInfo {
-	p := playbackInfo{Source: "youtube", Status: "unknown"}
+func browserSource(vk bool) string {
+	if vk {
+		return "vk_music"
+	}
+	return "youtube"
+}
+func browserInfo(s playerlink.State, paused bool) playbackInfo {
+	p := playbackInfo{Source: browserSource(s.VK != ""), Status: "unknown"}
 	if !s.CanResume() {
 		return p
 	}
@@ -78,7 +84,7 @@ func (m *mediaStreams) snapshot(ctx context.Context) playbackInfo {
 			if b.station != nil {
 				return playbackInfo{Source: "radio", Status: "paused", Channel: b.station.Name}
 			}
-			return youtubeInfo(b.state, true)
+			return browserInfo(b.state, true)
 		}
 		s := sound.CurrentPlayback(ctx)
 		p := playbackInfo{Source: "native", Status: "unknown"}
@@ -111,7 +117,7 @@ func (m *mediaStreams) snapshot(ctx context.Context) playbackInfo {
 	}
 	m.mu.Unlock()
 	if !active {
-		return playbackInfo{Source: "youtube", Status: "connecting"}
+		return playbackInfo{Source: browserSource(t.vk), Status: "connecting"}
 	}
 	state := playerlink.Current(ctx)
 	m.mu.Lock()
@@ -119,7 +125,7 @@ func (m *mediaStreams) snapshot(ctx context.Context) playbackInfo {
 	if m.current != t {
 		return playbackInfo{Source: "unknown", Status: "changed"}
 	}
-	return youtubeInfo(state, false)
+	return browserInfo(state, false)
 }
 
 func (p playbackInfo) spoken() string {
@@ -135,6 +141,12 @@ func (p playbackInfo) spoken() string {
 			return prefix + p.Channel + "."
 		}
 		return "Это " + p.Channel + ". Название трека пока не пришло."
+	}
+	if p.Source == "vk_music" {
+		if p.Title == "" {
+			return "Это VK Музыка. Название пока недоступно."
+		}
+		return prefix + "«" + p.Title + "» в ВК Музыке."
 	}
 	if p.Source != "youtube" {
 		return "Плеер сменился. Спроси ещё раз."
@@ -186,6 +198,10 @@ func MediaCommand(ctx context.Context, raw string) (string, bool) {
 	if !sound.HasPlayer(ctx) || sound.Simulated(ctx) {
 		return "", false
 	}
+	// The ringing alarm owns the native stop shortcut even over music.
+	if alarm := sound.CurrentPlayback(ctx).Device.AlarmRinging; alarm != nil && *alarm {
+		return "", false
+	}
 	action := transportAction(raw)
 	if action == "" {
 		if mediaSeekText(raw) != "" {
@@ -216,7 +232,7 @@ func (m *mediaStreams) park(ctx context.Context, t *streamTicket, b *bookmark, r
 		defer cancel()
 		saved.state = read(queryCtx)
 		if !saved.state.CanResume() {
-			return nil, "Не удалось получить позицию YouTube. Попробуй ещё раз."
+			return nil, "Не удалось получить позицию плеера. Попробуй ещё раз."
 		}
 	}
 	m.mu.Lock()
@@ -268,7 +284,8 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 	}
 	isRadio := (t != nil && t.station != nil) || (t == nil && b.station != nil)
 	m.mu.Unlock()
-	if youtubeOnly && isRadio {
+	isVK := (t != nil && t.vk) || (t == nil && b.state.VK != "")
+	if youtubeOnly && (isRadio || isVK) {
 		return "Ютуб уже закрыт.", true
 	}
 	slog.Info("orion_control", "action", action, "radio", isRadio, "paused", t == nil)
@@ -315,13 +332,16 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 				return failure, true
 			}
 		}
-		if err := m.open(ctx, b.station, "", b); err != nil {
+		if err := m.open(ctx, b.station, "", b, b.state.VK != ""); err != nil {
 			return "Не смогла продолжить. Позиция сохранена, попробуй ещё раз.", true
 		}
 		return "Продолжаю.", true
 	case "rating":
 		return "Для этого источника оценки недоступны.", true
 	case "next", "previous", "restart":
+		if isVK && action != "restart" {
+			return "Сейчас открыт один трек ВК. Назови следующую песню.", true
+		}
 		if isRadio {
 			return "Это прямой эфир. Перемотка недоступна.", true
 		}

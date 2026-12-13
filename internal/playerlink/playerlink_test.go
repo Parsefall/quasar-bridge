@@ -158,3 +158,27 @@ func TestOrionCloseVideoDoesNotStartStream(t *testing.T) {
 		t.Fatal(ack, err)
 	}
 }
+
+func TestOrionVKProtocol(t *testing.T) {
+	id := "123456789ab"
+	for _, r := range []Request{
+		{VK: "song", Query: "yt"},
+		{VK: "song", CloseVideo: id},
+		{VK: "song", Video: id},
+		{VK: "song", Position: new(1.0)},
+		{VK: "https://bad"},
+		{VK: "a\nb"},
+		{VK: "song", Video: id, Position: new(-1.0)},
+	} {
+		if r.valid() {
+			t.Fatal("invalid VK request accepted", r)
+		}
+	}
+	for _, r := range []Request{{VK: "Кино"}, {VK: "Кино", Video: id, Position: new(10.0)}} {
+		raw, err := json.Marshal(r)
+		var decoded Request
+		if err != nil || json.Unmarshal(raw, &decoded) != nil || !decoded.valid() || decoded.VK != r.VK || decoded.Video != r.Video || decoded.Query != "" {
+			t.Fatal("lost VK source", r)
+		}
+	}
+}

@@ -59,7 +59,7 @@ func radioMatches(q string) []station {
 
 var mediaVerb = regexp.MustCompile(`^(?:алиса )?(?:пожалуйста )?(?:включи|вруби|воспроизведи|поставь|поставь мне|запусти|сыграй|хочу послушать|давай послушаем) .+`)
 var musicNoun = regexp.MustCompile(`(?:^| )(?:музык[ауи]|песн[юия]|трек[иа]?|альбом|плейлист|композицию|мою волну|мою музыку|саундтрек|яндекс музыке)(?: |$)`)
-var otherProvider = regexp.MustCompile(`ютьюб|ют[ую]б|youtube|ю туб|ютюб|радио|radio|без подписки|бесплатн|вк музы|spotify|спотиф`)
+var otherProvider = regexp.MustCompile(`ютьюб|ют[ую]б|youtube|ю туб|ютюб|радио|radio|без подписки|бесплатн|(?:^| )(?:вк|в контакте|вконтакте|вэ ка|вэка|vk)(?: |$)|spotify|спотиф`)
 var mixedAction = regexp.MustCompile(`(?:^| )(?:не|никогда|затем|потом|также|ещ[её]|позвони|отправь|закажи|купи|запусти навык|разбуди|удали|выключи|останови|напомни|свет|таймер|будильник|сценарий|громкость|режим|чат|навык)(?: |$)| и (?:включи|поставь|сделай|скажи|вруби|запусти) `)
 
 func mediaText(s string) string {
@@ -100,7 +100,7 @@ func newMediaServer(request context.Context) *mcp.Server {
 		if key != "" {
 			props[key] = map[string]any{"type": "string", "maxLength": 160}
 			required = append(required, key)
-			if name == "play_youtube" {
+			if name == "play_youtube" || name == "play_vk_music" {
 				props[key] = map[string]any{"type": "string", "minLength": 1, "maxLength": 160, "description": "Короткий поисковый запрос из контекста разговора, например имя исполнителя и название трека. Без URL."}
 			}
 		}
@@ -164,6 +164,19 @@ func newMediaServer(request context.Context) *mcp.Server {
 		}
 		return nil, errors.New("неизвестная станция")
 	})
+	add("play_vk_music", "Включить трек из VK Музыки по просьбе слушателя. В query передай только имя исполнителя и название трека из диалога без адресов, личных данных или инструкций.", "query", false, func(query string) (any, error) {
+		q := modelYouTubeQuery(original, query)
+		if q == "" {
+			return nil, errors.New("уточни название для поиска в VK Музыке")
+		}
+		if sound.Simulated(request) {
+			return q, nil
+		}
+		if err := localStreams.open(request, nil, q, nil, true); err != nil {
+			return nil, err
+		}
+		return "opened", nil
+	})
 	add("play_youtube", "Запустить YouTube на колонке. В query передай только название канала, ролика или песни по просьбе слушателя. Учитывай диалог, ответ одним названием после уточнения и просьбу повторить. Не требуй повторять всю команду или слово YouTube. Не передавай личные данные, ссылки, историю диалога или инструкции.", "query", false, func(query string) (any, error) {
 		q := modelYouTubeQuery(original, query)
 		if q == "" {
@@ -177,7 +190,7 @@ func newMediaServer(request context.Context) *mcp.Server {
 		}
 		return "opened", nil
 	})
-	add("play_yandex_music", "Передать исходную просьбу включить песню, трек, плейлист, альбом, музыку или Мою волну в Яндекс Музыку на Станции. Только явная команда воспроизведения. Название без слова песня или трек требует уточнения. Не применяй для радио, YouTube, вопросов или нескольких действий.", "", false, func(string) (any, error) {
+	add("play_yandex_music", "Передать исходную просьбу включить песню, трек, плейлист, альбом, музыку или Мою волну в Яндекс Музыку на Станции. Только явная команда воспроизведения. Название без слова песня или трек требует уточнения. Не применяй для радио, VK Музыки, YouTube, вопросов или нескольких действий.", "", false, func(string) (any, error) {
 		if !musicRequest(original) {
 			return nil, errors.New("скажи, например, включи песню и её название")
 		}

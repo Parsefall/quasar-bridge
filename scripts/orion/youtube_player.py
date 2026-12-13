@@ -1,4 +1,4 @@
-"""Dedicated desktop companion for the station's optional YouTube tool."""
+"""Dedicated desktop companion for YouTube and VK Music."""
 import argparse
 import base64
 import contextlib
@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 import threading
 from firefox_player import Firefox
+from vk_player import visit_music
 import http.client
 import imageio_ffmpeg
 import json
@@ -89,7 +90,7 @@ class Desktop:
                 self.idle.close()
                 self.idle = self.expiry = None
 
-    def open(self, query=None, *, video=None, position=None):
+    def open(self, query=None, *, video=None, position=None, vk=None):
         if video is not None:
             if (query is not None or not isinstance(video,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{11}",video)
                     or type(position) not in (int,float) or not 0 <= position < 604800):
@@ -99,6 +100,9 @@ class Desktop:
         check_profile(self.root)
         begin = time.monotonic()
         self.browser = self.take_idle(video)
+        if self.browser and self.browser.vk != vk:
+            self.browser.close()
+            self.browser = None
         if self.browser:
             restored = False
             with contextlib.suppress(ValueError, OSError, RuntimeError, http.client.HTTPException):
@@ -110,9 +114,11 @@ class Desktop:
         if not self.browser:
             self.browser = Firefox(self.root, self.probe)
             with ThreadPoolExecutor(max_workers=1) as pool:
-                search = None if self.probe or video else pool.submit(find_video, query)
+                search = None if self.probe or video or vk else pool.submit(find_video, query)
                 self.browser.warm()
-                if video:
+                if vk:
+                    visit_music(self.browser, vk, position)
+                elif video:
                     self.browser.visit("https://www.youtube.com/watch?v="+video,position)
                 else:
                     self.browser.visit("" if self.probe else search.result())
@@ -130,12 +136,12 @@ class Desktop:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW)
         self.reader = threading.Thread(target=self.read_tab, args=(self.browser,self.encoder), daemon=True)
-        self.worker = threading.Thread(target=self.pump, args=(self.encoder, warm), daemon=True)
+        self.worker = threading.Thread(target=self.pump, args=(self.encoder, warm or bool(vk)), daemon=True)
         self.reader.start()
         self.worker.start()
         # The station times out on an HTTP response without audio. Hold the
         # handoff until Firefox has decoded media and we have a short pre-roll.
-        if not self.ready.wait(max(0, 9.5-(time.monotonic()-begin))):
+        if not self.ready.wait(max(0, (18 if vk else 9.5)-(time.monotonic()-begin))):
             raise RuntimeError("No audio ready")
         print("MP3 ready in %.2fs" % (time.monotonic()-begin), flush=True)
 
@@ -229,6 +235,9 @@ def run(args):
                     obj = json.loads(line)
                     if isinstance(obj, dict) and list(obj) == ["query"]:
                         desktop.open(obj["query"])
+                        desktop.send("opened")
+                    elif isinstance(obj, dict) and set(obj) in ({"vk"}, {"vk", "video", "position"}) and obj["vk"]:
+                        desktop.open(vk=obj["vk"], video=obj.get("video"), position=obj.get("position"))
                         desktop.send("opened")
                     elif isinstance(obj,dict) and set(obj)=={"close_video"}:
                         desktop.close_idle(obj["close_video"])

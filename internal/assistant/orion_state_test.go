@@ -184,3 +184,27 @@ func TestOrionClosePausedVideo(t *testing.T) {
 		}
 	}
 }
+
+func TestOrionVKBookmarkAndAlarmPriority(t *testing.T) {
+	StopMedia()
+	defer StopMedia()
+	b := &bookmark{state: playerlink.State{VK: "private search", Title: "Track name", Video: "123456789ab", Status: "playing", Position: 17, Duration: 235}}
+	localStreams.mu.Lock()
+	localStreams.paused = b
+	localStreams.mu.Unlock()
+	ctx := sound.WithPlayer(t.Context(), func(context.Context, sound.Request) error { t.Fatal("unwanted playback"); return nil })
+	p := localStreams.snapshot(ctx)
+	if p.Source != "vk_music" || p.Status != "paused" || !strings.Contains(p.spoken(), "Track name") || strings.Contains(p.spoken(), "private") {
+		t.Fatal(p)
+	}
+	if _, ok := MediaCommand(ctx, "закрой ютуб"); !ok || localStreams.paused != b {
+		t.Fatal("close_youtube affected VK")
+	}
+	ctx = sound.WithPlaybackState(ctx, sound.PlaybackState{Device: sound.DeviceInfo{AlarmRinging: new(true)}})
+	if _, ok := MediaCommand(ctx, "стоп"); ok || localStreams.paused != b {
+		t.Fatal("ringing alarm must take priority over music")
+	}
+	localStreams.mu.Lock()
+	localStreams.paused = nil
+	localStreams.mu.Unlock()
+}

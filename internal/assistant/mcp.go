@@ -324,6 +324,8 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 			value = mediaAction{yandex: true}
 		case "play_radio":
 			value = mediaAction{answer: "Включаю радио."}
+		case "play_vk_music":
+			value = mediaAction{answer: "Включаю VK Музыку."}
 		case "play_youtube":
 			value = mediaAction{answer: "Открываю YouTube на компьютере."}
 			if sound.Simulated(ctx) {

@@ -29,7 +29,7 @@ func TestOrionMediaRoutes(t *testing.T) {
 			t.Errorf("rejected %q", s)
 		}
 	}
-	for _, s := range []string{"кто написал песню", "включи свет", "не включай музыку", "включи музыку на ютубе", "включи музыку без подписки", "включи песню и позвони маме", "включи песню и поставь будильник", "включи песню на YouTube", "поставь трек и отправь сообщение", "включи навык музыка", "включи радио", "включи музыку и выключи свет"} {
+	for _, s := range []string{"кто написал песню", "включи свет", "включи песню в ВК", "включи трек ВКонтакте", "включи песню из VK", "не включай музыку", "включи музыку на ютубе", "включи музыку без подписки", "включи песню и позвони маме", "включи песню и поставь будильник", "включи песню на YouTube", "поставь трек и отправь сообщение", "включи навык музыка", "включи радио", "включи музыку и выключи свет"} {
 		if musicRequest(s) {
 			t.Errorf("unsafe handoff %q", s)
 		}
@@ -153,6 +153,38 @@ func TestOrionYouTubeFollowup(t *testing.T) {
 		close()
 		if (err == nil) != tc.ok {
 			t.Fatal(tc.text, err)
+		}
+	}
+}
+
+func TestOrionVKMusicTool(t *testing.T) {
+	cfg := mediaConfig()
+	cfg.AllowedTools = []string{"play_vk_music"}
+	tools := &Tools{Config: Config{MCPServers: []MCPServerConfig{cfg}}}
+	for _, tc := range []struct {
+		text, args string
+		ok         bool
+	}{
+		{"включи в ВК трек группы Кино", `{"query":"Кино Группа крови"}`, true},
+		{"группа крови", `{"query":"Кино Группа крови"}`, true},
+		{"что за песня играет в ВК", `{"query":"Кино"}`, false},
+		{"не включай ВК", `{"query":"Кино"}`, false},
+		{"включи в ВК", `{"query":"https://example.com"}`, false},
+		{"включи в ВК", `{"query":"Кино","url":"other"}`, false},
+		{"включи в ВК", `{}`, false},
+	} {
+		ctx := sound.WithMediaInput(sound.SimulateMedia(t.Context()), tc.text)
+		set, done := tools.ForRequest(ctx)
+		result, err := set.Call(ctx, mcpAlias("media", "play_vk_music"), tc.args)
+		done()
+		if (err == nil) != tc.ok {
+			t.Fatal(tc.text, err)
+		}
+		if tc.ok {
+			action, ok := result.(mediaAction)
+			if !ok || action.yandex || !strings.Contains(action.answer, "VK") {
+				t.Fatal("wrong media action", result)
+			}
 		}
 	}
 }

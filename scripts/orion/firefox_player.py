@@ -14,15 +14,16 @@ import time
 
 # Only the player tab is visited. No access to cookies, history or login forms.
 PULL = r"""
-const probe = arguments[0];
-if (probe ? location.protocol !== 'file:' :
+const probe = arguments[0], vk=arguments[4];
+const vkPage=location.origin==='https://vk.ru' && location.pathname==='/music';
+if (vk ? !vkPage : probe ? location.protocol !== 'file:' :
     (location.origin !== 'https://www.youtube.com' || location.pathname !== '/watch')) return null;
-const el = document.querySelector(probe ? 'audio' : 'video.html5-main-video');
+const el = vk ? window.orionMusic : document.querySelector(probe ? 'audio' : 'video.html5-main-video');
 if (!el || el.readyState < 1) return null;
 if (el.mediaKeys) return {error:true};
 el.muted = true;
 const video = probe ? "" : new URL(location.href).searchParams.get("v");
-if (!probe && video !== arguments[2]) return {error:true};
+if (!probe && !vk && video !== arguments[2]) return {error:true};
 if (arguments[3] !== null && !window.orionPipe) {
   // Restore before capture so no audio from the beginning enters the pipe.
   if (!Number.isFinite(el.duration) || el.duration <= arguments[3]) return null;
@@ -66,7 +67,7 @@ if (el.paused && !el.ended && el.readyState >= 2 && performance.now() < p.retryU
   el.play().catch(()=>{if(p.attempts>=4) p.error=true});
 }
 let chapters = [];
-if (!probe && arguments[1]) {
+if (!probe && !vk && arguments[1]) {
  const stamp = /\b(?:\d{1,2}:)?\d{1,2}:\d\d\b/;
  for (const root of document.querySelectorAll('ytd-watch-metadata #description-inline-expander, ytd-watch-metadata #description-text, ytd-video-description-transcript-section-renderer + #description')) {
    const text = root.querySelector('#attributed-snippet-text,yt-attributed-string') || root;
@@ -86,9 +87,9 @@ if (!probe && arguments[1]) {
    if (button && button.textContent.trim()) {p.asked=true;button.click();}
  }
 }
-const title = document.querySelector('ytd-watch-metadata h1')?.textContent?.trim() ||
+const title = vk ? window.orionMusicTitle : document.querySelector('ytd-watch-metadata h1')?.textContent?.trim() ||
               document.title.replace(/ - YouTube$/, "").trim();
-const channel = document.querySelector('ytd-watch-metadata #owner #channel-name a')?.textContent?.trim();
+const channel = vk ? "" : document.querySelector('ytd-watch-metadata #owner #channel-name a')?.textContent?.trim();
 return {title:title.slice(0,160),channel:(channel||"").slice(0,80),video,chapters:chapters.slice(0,160),seconds:el.currentTime,length:el.duration,data:p.queue.splice(0,8),done:p.done,error:p.error,muted:el.muted,
         active:!el.paused && el.readyState>=2 && el.currentTime>0 && p.track.readyState==="live"};
 """
@@ -97,7 +98,7 @@ return {title:title.slice(0,160),channel:(channel||"").slice(0,80),video,chapter
 MOVE = r"""
 const p=window.orionPipe, t=arguments[0];
 if(!p || !p.el || p.el.ended || p.el.mediaKeys || !Number.isFinite(t) || t<0 ||
-  t>=p.el.duration || (!arguments[1] && location.origin!=='https://www.youtube.com')) return false;
+  t>=p.el.duration || (!arguments[1] && location.origin!==(arguments[2]?'https://vk.ru':'https://www.youtube.com'))) return false;
 p.el.muted=true;
 p.el.currentTime=t;
 p.attempts=0;
@@ -125,6 +126,7 @@ class Firefox:
         self.manual_until=0
         self.autoskips=0
         self.video=""
+        self.vk=None
         self.resume_at=None
         self.park_until=0
 
@@ -231,7 +233,7 @@ class Firefox:
                     self.park_until=time.monotonic()+3
                 chapter=next((m.title for m in reversed(self.timeline.marks) if m.start<=current),"")
                 callback({"status":"playing" if value.get("active") else "buffering",
-                          "video":self.video,"title":value.get("title","")[:160],
+                          "video":self.video,"vk":self.vk or "","title":value.get("title","")[:160],
                           "channel":value.get("channel","")[:80],"chapter":chapter[:120],
                           "position":round(current,3),"duration":round(length,3)})
                 return
@@ -244,7 +246,7 @@ class Firefox:
             return
         # Seek the current media element only. The encoder, SSH session,
         # playback queue, stream ID and the user's account stay in place.
-        success=self.request("POST",self.session+"/execute/sync",{"script":MOVE,"args":[target,self.probe]})
+        success=self.request("POST",self.session+"/execute/sync",{"script":MOVE,"args":[target,self.probe,bool(self.vk)]})
         if callback:callback("moved" if success else "failed")
         elif success:self.autoskips+=1
 
@@ -254,7 +256,7 @@ class Firefox:
         deadline = time.monotonic() + 22
         while not stop.is_set() and time.monotonic() < deadline:
             poll=time.monotonic()>=poll_at
-            value = self.request("POST",self.session+"/execute/sync",{"script":PULL,"args":[self.probe,poll,self.video,self.resume_at]})
+            value = self.request("POST",self.session+"/execute/sync",{"script":PULL,"args":[self.probe,poll,self.video,self.resume_at,bool(self.vk)]})
             if value:
                 if value.get("error") or not value.get("muted"):
                     raise RuntimeError("No accessible muted player")
@@ -283,8 +285,8 @@ class Firefox:
         script = """
         const p=window.orionPipe;
         if(!p || !p.el || p.el.ended || p.el.mediaKeys ||
-           location.origin!=='https://www.youtube.com' ||
-           new URL(location.href).searchParams.get("v")!==arguments[0]) return false;
+           (arguments[2]?location.origin!=='https://vk.ru':(location.origin!=='https://www.youtube.com' ||
+           new URL(location.href).searchParams.get("v")!==arguments[0]))) return false;
         p.el.muted=true;
         p.el.pause();
         if(p.rec.state!=="inactive") p.rec.stop();
@@ -293,19 +295,19 @@ class Firefox:
         return p.el.paused && p.el.muted;
         """
         self.park_until=0
-        return self.request("POST",self.session+"/execute/sync",{"script":script,"args":[self.video]})
+        return self.request("POST",self.session+"/execute/sync",{"script":script,"args":[self.video,None,bool(self.vk)]})
 
     def restore(self, position):
         script = """
-        const el=document.querySelector("video.html5-main-video");
+        const el=arguments[2]?window.orionMusic:document.querySelector("video.html5-main-video");
         if(!el || !el.muted || !el.paused || el.ended || el.mediaKeys ||
-           location.origin!=='https://www.youtube.com' ||
-           new URL(location.href).searchParams.get("v")!==arguments[0] ||
+           (arguments[2]?location.origin!=='https://vk.ru':(location.origin!=='https://www.youtube.com' ||
+           new URL(location.href).searchParams.get("v")!==arguments[0])) ||
            !Number.isFinite(el.duration) || arguments[1]>=el.duration) return false;
         el.currentTime=arguments[1];
         return true;
         """
-        if not self.request("POST",self.session+"/execute/sync",{"script":script,"args":[self.video,position]}):
+        if not self.request("POST",self.session+"/execute/sync",{"script":script,"args":[self.video,position,bool(self.vk)]}):
             return False
         self.commands=queue.Queue(maxsize=1)
         self.resume_at=position

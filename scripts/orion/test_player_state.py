@@ -4,6 +4,7 @@ from unittest.mock import patch, Mock
 import time
 
 from firefox_player import Firefox
+from vk_player import visit_music
 from youtube_player import Desktop, PAUSE_SECONDS
 
 
@@ -17,9 +18,29 @@ class StateTest(unittest.TestCase):
         browser.navigate({"seconds": 124.5, "length": 290, "active": True,
                           "chapters": ["0:00 Start", "2:00 Round 2", "3:00 Round 3"],
                           "title": "Artist and title", "channel": "Official"})
-        self.assertEqual(results, [{"status": "playing", "video": browser.video,
+        self.assertEqual(results, [{"status": "playing", "video": browser.video, "vk": "",
                                     "title": "Artist and title", "channel": "Official",
                                     "chapter": "Round 2", "position": 124.5, "duration": 290}])
+
+    def test_vk_invalid_search_does_not_navigate(self):
+        browser = Mock()
+        for term in (None, 42, "", "   ", "a"*161, "https://example.com", "a\nb"):
+            with self.assertRaises(ValueError):
+                visit_music(browser, term, None)
+        browser.request.assert_not_called()
+
+    def test_vk_bookmark_preserves_search_and_position(self):
+        with patch("firefox_player.local_port", return_value=1234):
+            browser = Firefox(None)
+        browser.video, browser.vk = "123456789ab", "artist song"
+        results = []
+        browser.seek("@bookmark", results.append)
+        browser.navigate({"seconds": 32.5, "length": 290, "active": True,
+                          "title": "Artist — Song", "chapters": []})
+        self.assertEqual(results, [{"status": "playing", "video": browser.video,
+                                    "vk": "artist song", "title": "Artist — Song",
+                                    "channel": "", "chapter": "", "position": 32.5, "duration": 290}])
+        self.assertGreater(browser.park_until, time.monotonic())
 
     @patch("youtube_player.threading.Timer")
     def test_idle_deadline_and_explicit_close(self, timer):

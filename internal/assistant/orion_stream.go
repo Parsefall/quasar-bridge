@@ -20,6 +20,7 @@ import (
 // One unguessable short-lived ticket per speaker. Only the firmware player
 // on this same device can consume the stream. URLs never come from the model.
 type streamTicket struct {
+	vk      bool
 	started time.Time
 	path    string
 	track   string
@@ -86,13 +87,16 @@ func (m *mediaStreams) retire(t *streamTicket) {
 	}
 }
 func (m *mediaStreams) start(ctx context.Context, s *station, q string) error {
-	return m.open(ctx, s, q, nil)
+	return m.open(ctx, s, q, nil, false)
 }
-func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bookmark) error {
+func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bookmark, vk bool) error {
 	if !sound.HasPlayer(ctx) || ctx.Err() != nil {
 		return errors.New("требуется активный запрос с колонки")
 	}
 	title := "YouTube"
+	if vk {
+		title = "VK Музыка"
+	}
 	if s != nil {
 		title = s.Name
 	}
@@ -104,7 +108,7 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 		r.URL = s.url
 		return sound.Play(ctx, r)
 	}
-	t := &streamTicket{station: s, path: streamPrefix + rand.Text() + ".mp3"}
+	t := &streamTicket{vk: vk, station: s, path: streamPrefix + rand.Text() + ".mp3"}
 	m.mu.Lock()
 	if saved != nil && (m.paused != saved || m.current != nil) {
 		m.mu.Unlock()
@@ -120,6 +124,8 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 		var err error
 		if saved != nil {
 			t.pc, err = playerlink.Resume(ctx, saved.state)
+		} else if vk {
+			t.pc, err = playerlink.PlayVK(ctx, q)
 		} else {
 			t.pc, err = playerlink.Play(ctx, q)
 		}

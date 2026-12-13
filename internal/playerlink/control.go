@@ -21,6 +21,7 @@ type control struct {
 	Seek string `json:"seek"`
 }
 type State struct {
+	VK       string  `json:"vk,omitempty"`
 	ID       string  `json:"id"`
 	Status   string  `json:"status"`
 	Video    string  `json:"video,omitempty"`
