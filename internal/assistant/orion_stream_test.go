@@ -113,3 +113,50 @@ func TestOrionSeekCommandsRequireActiveYouTube(t *testing.T) {
 		}
 	}
 }
+
+func TestOrionLiveTicketEndsOnStop(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	timer := time.AfterFunc(time.Minute, func() { t.Error("unclaimed") })
+	defer timer.Stop()
+	m := &mediaStreams{current: &streamTicket{path: "/orion-media/single", pc: a, timer: timer}}
+	req := sound.Request{URL: "http://127.0.0.1:8443/orion-media/single"}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	ready := make(chan struct{})
+	go func() {
+		done <- m.playLiveTicket(ctx, req, func(c context.Context, r io.Reader) error {
+			close(ready)
+			<-c.Done()
+			return c.Err()
+		})
+	}()
+	_ = b.SetReadDeadline(time.Now().Add(time.Second))
+	var start [1]byte
+	if _, e := io.ReadFull(b, start[:]); e != nil || start[0] != 'S' {
+		t.Fatal(e)
+	}
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("no decoder")
+	}
+	if e := m.playLiveTicket(ctx, req, nil); e == nil {
+		t.Fatal("ticket reused")
+	}
+	m.mu.Lock()
+	m.closeLocked()
+	m.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		t.Fatal("stop did not cancel local playback")
+	case e := <-done:
+		if e != context.Canceled {
+			t.Fatal(e)
+		}
+	}
+	if e := m.playLiveTicket(ctx, req, nil); e == nil {
+		t.Fatal("expired ticket")
+	}
+}

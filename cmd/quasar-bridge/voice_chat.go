@@ -12,6 +12,12 @@ import (
 
 // Shared by all connections to the same speaker. Only the native ASR path
 // calls handle. The diagnostics panel has read-only access to the state.
+type liveCommand struct{ text string }
+
+func (*liveCommand) Error() string { return "live station command" }
+
+type liveDispatch func(context.Context, string) error
+
 type voiceChat struct {
 	root    context.Context
 	enabled func() bool
@@ -52,6 +58,10 @@ func voiceAction(text string) string {
 }
 
 func (v *voiceChat) handle(req context.Context, text string) (string, bool) {
+	return v.handleFrom(req, text, nil)
+}
+
+func (v *voiceChat) handleFrom(req context.Context, text string, dispatch liveDispatch) (string, bool) {
 	action := voiceAction(text)
 	if action == "" || req.Err() != nil || v.root.Err() != nil {
 		return "", false
@@ -79,11 +89,11 @@ func (v *voiceChat) handle(req context.Context, text string) (string, bool) {
 	ctx, cancel := context.WithCancel(v.root)
 	job := &voiceJob{cancel: cancel, done: make(chan struct{}), phase: "pending"}
 	v.job = job
-	go v.conversation(ctx, req, job)
+	go v.conversation(ctx, req, job, dispatch)
 	return "Открываю голосовой чат.", true
 }
 
-func (v *voiceChat) conversation(ctx, req context.Context, job *voiceJob) {
+func (v *voiceChat) conversation(ctx, req context.Context, job *voiceJob, dispatch liveDispatch) {
 	defer func() {
 		job.cancel()
 		v.mu.Lock()
@@ -119,5 +129,35 @@ func (v *voiceChat) conversation(ctx, req context.Context, job *voiceJob) {
 	v.mu.Unlock()
 	slog.Info("voice_chat_start")
 	err := v.run(ctx)
+	if command, ok := err.(*liveCommand); ok && dispatch != nil && ctx.Err() == nil && v.enabled() {
+		v.mu.Lock()
+		job.phase = "handoff"
+		v.mu.Unlock()
+		err = dispatch(ctx, command.text)
+		slog.Info("voice_chat_handoff", "ok", err == nil)
+	}
 	slog.Info("voice_chat_exit", "failed", err != nil && ctx.Err() == nil)
+}
+
+// An explicit wake-word request already has a real speaker request.
+// Release the Live microphone and focus before answering through that path.
+func (v *voiceChat) releaseForStation(ctx context.Context) error {
+	v.mu.Lock()
+	job := v.job
+	if job != nil {
+		job.phase = "stopping"
+		job.cancel()
+	}
+	v.mu.Unlock()
+	if job == nil {
+		return nil
+	}
+	select {
+	case <-job.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(6 * time.Second):
+		return context.DeadlineExceeded
+	}
 }

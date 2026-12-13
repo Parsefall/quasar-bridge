@@ -60,6 +60,9 @@ func (n *Native) takeSound(p *nativeRequest) []*directives.TDirective {
 	}
 	directive := p.soundDirective
 	p.soundDirective = nil
+	if !p.streaming && p.soundRequest != nil && p.soundRequest.URL != "" && reply.MediaStart(p.ctx) {
+		return []*directives.TDirective{{Type: "client_action", Name: "tts_play_placeholder"}, directive}
+	}
 	return []*directives.TDirective{directive}
 }
 
@@ -69,7 +72,7 @@ func (n *Native) hasSilentPlayback(p *nativeRequest) bool {
 	if !p.soundSealed && reply.PlayerAck(p.ctx) {
 		return true
 	}
-	return p.soundDirective != nil && p.soundRequest != nil && (p.soundRequest.URL != "" || p.soundRequest.Command != "")
+	return p.soundDirective != nil && p.soundRequest != nil && (p.soundRequest.URL != "" && !reply.MediaStart(p.ctx) || p.soundRequest.Command != "")
 }
 
 func makeSoundDirective(request sound.Request) (*directives.TDirective, error) {

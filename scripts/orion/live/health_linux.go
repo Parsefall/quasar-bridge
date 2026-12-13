@@ -15,6 +15,7 @@ var (
 	errNoPCM        = errors.New("no processed microphone signal")
 	errNoUplink     = errors.New("no microphone signal at receiver")
 	errNoPlayback   = errors.New("speaker reference missing")
+	errDownlink     = errors.New("incoming audio stalled")
 	errLink         = errors.New("connection lost")
 	errFocus        = errors.New("playback focus released")
 	errControl      = errors.New("control channel lost")
@@ -69,8 +70,9 @@ func (h *micHealth) check(rawLevel float64, pcm block) error {
 }
 
 type streamProgress struct {
-	start, lastSound, lastPacket time.Time
-	nonzero, packets             int
+	start, lastSound, lastPacket, lastReceived time.Time
+	received                                   int
+	nonzero, packets                           int
 }
 
 func (p *streamProgress) check(now time.Time, s counters) error {
@@ -78,6 +80,15 @@ func (p *streamProgress) check(now time.Time, s counters) error {
 		p.start = now
 		p.lastSound = now
 		p.lastPacket = now
+	}
+	// The native client receives a continuous RTP stream even during
+	// listening. Arm this check only after observing sustained traffic.
+	if s.Received > p.received {
+		p.received = s.Received
+		p.lastReceived = now
+	}
+	if p.received >= 250 && now.Sub(p.lastReceived) >= 8*time.Second {
+		return errDownlink
 	}
 	if s.Sent > p.packets {
 		p.packets = s.Sent
@@ -100,6 +111,9 @@ func (p *streamProgress) check(now time.Time, s counters) error {
 // identity, tokens or history. Keep one volatile snapshot per conversation.
 type callReport struct {
 	Stage                                      string
+	Retries                                    int
+	Previous, Peer, ICE                        string
+	Sent, Rejected, MaxGapMS                   int
 	Reason                                     string
 	Frames, Channel, Changes, Input, Processed int
 	Received, MicFrames, MicNonzero, Audible   int
@@ -127,6 +141,8 @@ func (d *callReport) finish(err error) {
 		d.Reason = "receiver_zero"
 	case errors.Is(err, errNoPlayback):
 		d.Reason = "playback_missing"
+	case errors.Is(err, errDownlink):
+		d.Reason = "downlink_stalled"
 	case errors.Is(err, errLink):
 		d.Reason = "link_lost"
 	case errors.Is(err, errFocus):
@@ -154,6 +170,8 @@ func (d *callReport) clientResult(s status) {
 		c = s.Last
 	}
 	d.Received = c.Received
+	d.Sent, d.Rejected, d.MaxGapMS = c.Sent, c.Rejected, c.MaxGapMS
+	d.Peer, d.ICE = linkLabel(c.Connection.Peer), linkLabel(c.Connection.ICE)
 	d.MicFrames = c.Microphone
 	d.MicNonzero = c.Nonzero
 	d.Audible = c.Audible

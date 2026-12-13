@@ -231,3 +231,32 @@ func TestOrionInPlacePlaybackReply(t *testing.T) {
 		})
 	}
 }
+
+func TestOrionNewMusicHasOneCueBeforeAudio(t *testing.T) {
+	n, up, down := soundSession(t, resolverFunc(func(ctx context.Context, _ string) (Resolution, error) {
+		if err := sound.Play(ctx, sound.Request{URL: "http://127.0.0.1:8443/orion-media/start.mp3", StreamID: "start"}); err != nil {
+			t.Error(err)
+		}
+		reply.MarkMediaStart(ctx)
+		return Resolution{Route: "llm", Answer: "Включаю."}, nil
+	}))
+	n.ShouldListen = true
+	if err := n.Client(t.Context(), websocket.MessageBinary, soundInput("start")); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		r := nextSoundFrame(t, down).Server.GetEvent().GetAliceResponse()
+		if r == nil {
+			continue
+		}
+		v := r.GetVoiceResponse()
+		dirs := r.GetResponse().GetDirectives()
+		if !v.GetHasVoiceResponse() || v.GetShouldListen() || v.GetOutputSpeech().GetText() != "Включаю." || len(dirs) != 2 || dirs[0].GetName() != "tts_play_placeholder" || dirs[1].GetName() != "audio_play" {
+			t.Fatal(r)
+		}
+		if nextSoundFrame(t, up).Kind() != "TtsGenerate" {
+			t.Fatal("no cue")
+		}
+		break
+	}
+}

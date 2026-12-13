@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"quasarbridge/internal/llm"
+	"quasarbridge/internal/reply"
 	"quasarbridge/internal/sound"
 )
 
@@ -76,11 +77,18 @@ func TestOrionMediaBoundToRequest(t *testing.T) {
 			s, close := tools.ForRequest(ctx)
 			defer close()
 			name := mcpAlias("media", tc.action)
+			ctx = reply.WithPolicy(ctx)
 			result, err := s.Call(ctx, name, tc.args)
+			if reply.MediaStart(ctx) != (tc.ok && tc.action == "play_radio") {
+				t.Fatal("incorrect cue")
+			}
 			if (err == nil) != tc.ok {
 				t.Fatal(result, err)
 			}
 			if tc.ok && tc.action == "play_radio" {
+				if a, ok := result.(mediaAction); !ok || a.answer != "Включаю." {
+					t.Fatal(result)
+				}
 				_, _ = s.Call(ctx, name, tc.args)
 				if len(tracks) != 1 || !strings.HasPrefix(tracks[0].URL, "http://127.0.0.1:8443/orion-media/") || tracks[0].StreamID == "" {
 					t.Fatal(tracks)
@@ -201,6 +209,12 @@ func TestOrionStationAlarm(t *testing.T) {
 		{"поставь будильник на 07:30", "{}", true},
 		{"какие у меня будильники", "{}", true},
 		{"отмени будильник на восемь", "{}", true},
+		{"поставь громкость будильника на пять", "{}", true},
+		{"какая музыка на будильнике", "{}", true},
+		{"поставь песню кино группа крови на будильник", "{}", true},
+		{"разбуди меня песней группы кино в семь утра", "{}", true},
+		{"поставь трек из вк на будильник", "{}", false},
+		{"включи песню и проверь будильник", "{}", false},
 		{"не ставь будильник", "{}", false},
 		{"расскажи про будильник", "{}", false},
 		{"включи свет", "{}", false},

@@ -81,7 +81,7 @@ var ytForbidden = regexp.MustCompile(`(?:^| )(?:не (?:включай|вклю�
 
 func modelBrowserQuery(original, q string) string {
 	q = strings.TrimSpace(q)
-	if original == "" || youtubeQuestion.MatchString(original) || ytForbidden.MatchString(original) || transportAction(original) != "" || linkInLabel.MatchString(original) {
+	if alarmSubject.MatchString(original) || original == "" || youtubeQuestion.MatchString(original) || ytForbidden.MatchString(original) || transportAction(original) != "" || linkInLabel.MatchString(original) {
 		return ""
 	}
 	if q == "" || utf8.RuneCountInString(q) > 160 || strings.ContainsAny(q, "\\;\n\r\t") || strings.Contains(q, "://") || linkInLabel.MatchString(q) || strings.HasPrefix(q, "/") {
@@ -94,9 +94,18 @@ func modelBrowserQuery(original, q string) string {
 // the capability to one alarm request spoken at this speaker. The tool
 // cannot supply a new command, time, recipient or arbitrary native action.
 var alarmSubject = regexp.MustCompile(`(?:^| )(?:будильник[а-яё]*|разбуди(?:те)?|буди(?:те)?|будить|побудк[ауи]|пробуждени[ея]|проснуться)(?: |$)|^(?:алиса )?(?:отложи|ещ[её]) на [а-яё0-9 ]+ минут`)
-var alarmVeto = regexp.MustCompile(`(?:^| )(?:не|никогда|зачем|почему|объясни|расскажи|переведи|цитата|напиши|позвони|отправь|закажи|купи|запусти|свет|песню|трек|навык|сценарий|затем|потом)(?: |$)| и (?:включи|выключи|поставь|сделай|удали|отмени|отключи|скажи) `)
+var alarmVeto = regexp.MustCompile(`(?:^| )(?:не|никогда|зачем|почему|объясни|расскажи|переведи|цитата|напиши|позвони|отправь|закажи|купи|запусти|свет|навык|сценарий|затем|потом)(?: |$)| и (?:включи|выключи|поставь|сделай|удали|отмени|отключи|скажи) `)
+
+var alarmMusic = regexp.MustCompile(`(?:^| )(?:на будильник|для будильника|будильник (?:на .+ )?(?:под|с песней|с треком)|разбуди(?:те)? (?:меня )?(?:под|песней|треком))(?: |$)`)
+var alarmTrack = regexp.MustCompile(`(?:^| )(?:песню|трек)(?: |$)`)
 
 func alarmRequest(original string) bool {
+	if alarmTrack.MatchString(original) && !alarmMusic.MatchString(original) {
+		return false
+	}
+	if strings.Contains(original, "ютуб") || strings.Contains(original, "youtube") || strings.Contains(" "+original+" ", " вк ") || strings.Contains(" "+original+" ", " vk ") {
+		return false
+	}
 	return utf8.RuneCountInString(original) <= 180 && !strings.ContainsAny(original, ";/\n") && alarmSubject.MatchString(original) && !alarmVeto.MatchString(original)
 }
 
@@ -142,7 +151,7 @@ func newMediaServer(request context.Context) *mcp.Server {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
 		})
 	}
-	add("station_alarm", "Передать штатной Алисе текущую просьбу поставить, проверить, изменить, отложить или отменить будильник, в том числе разбудить в заданное время. Только явная просьба или вопрос о своих будильниках. Не вызывай для обсуждения будильников или если время установки надо уточнить. Станция сама озвучит результат.", "", false, func(string) (any, error) {
+	add("station_alarm", "Передать штатной Алисе текущую просьбу поставить, проверить, изменить, отложить или отменить будильник, в том числе разбудить в заданное время. Сюда же относятся выбор песни, радио, проверка звука и настройка громкости будильника. Только явная просьба или вопрос о своих будильниках. Не вызывай для обсуждения будильников или если время установки надо уточнить. Станция сама озвучит результат.", "", false, func(string) (any, error) {
 		if !alarmRequest(original) || (!sound.Simulated(request) && !sound.HasPlayer(request)) {
 			return nil, errors.New("нужна отдельная просьба о будильнике на этой Станции")
 		}

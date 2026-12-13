@@ -11,6 +11,7 @@ type policyKey struct{}
 type policy struct {
 	suppressed atomic.Bool
 	playerAck  atomic.Bool
+	startMedia atomic.Bool
 	delivery   context.Context
 	delivered  context.CancelFunc
 	playback   context.Context
@@ -37,6 +38,19 @@ func SuppressListening(ctx context.Context) {
 func ListeningAllowed(ctx context.Context) bool {
 	p, ok := ctx.Value(policyKey{}).(*policy)
 	return !ok || !p.suppressed.Load()
+}
+
+// MarkMediaStart is set only by a successful new playback tool, never
+// by transport shortcuts, a resumed stream or a model-written answer.
+func MarkMediaStart(ctx context.Context) {
+	if p, ok := ctx.Value(policyKey{}).(*policy); ok {
+		p.startMedia.Store(true)
+		SuppressListening(ctx)
+	}
+}
+func MediaStart(ctx context.Context) bool {
+	p, ok := ctx.Value(policyKey{}).(*policy)
+	return ok && p.startMedia.Load()
 }
 
 // MarkPlayerAck marks only successful in-place player changes. Keep the

@@ -212,34 +212,74 @@ func (m *mediaStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	t.cancel = cancel
 	m.mu.Unlock()
 	defer m.retire(t)
+
+	started := false
+	err := m.withSource(ctx, t, func(src io.Reader) error {
+		started = true
+		slog.Info("orion_stream_started", "desktop", t.pc != nil)
+		w.WriteHeader(200)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		n, _ := io.Copy(mediaSink{ResponseWriter: w, ctx: ctx}, src)
+		slog.Info("orion_stream_closed", "bytes", n)
+		return nil
+	})
+	if err != nil && !started {
+		http.Error(w, err.Error(), 502)
+	}
+}
+
+// A Live chat has no firmware audio directive to attach. Claim the same
+// single-use stream under the same lock, preserving stop, pause and metadata.
+func PlayLiveTicket(parent context.Context, request sound.Request, play func(context.Context, io.Reader) error) error {
+	return localStreams.playLiveTicket(parent, request, play)
+}
+
+func (m *mediaStreams) playLiveTicket(parent context.Context, request sound.Request, play func(context.Context, io.Reader) error) error {
+	m.mu.Lock()
+	t := m.current
+	if parent.Err() != nil || t == nil || t.active || request.URL != "http://127.0.0.1:8443"+t.path {
+		m.mu.Unlock()
+		return errors.New("expired live ticket")
+	}
+	t.active = true
+	t.started = time.Now()
+	m.paused = nil
+	t.timer.Stop()
+	ctx, cancel := context.WithCancel(parent)
+	t.cancel = cancel
+	m.mu.Unlock()
+	defer m.retire(t)
+	defer cancel()
+	return m.withSource(ctx, t, func(r io.Reader) error { return play(ctx, r) })
+}
+
+func (m *mediaStreams) withSource(ctx context.Context, t *streamTicket, consume func(io.Reader) error) error {
 	var src io.Reader
 	if t.pc != nil {
 		stop := context.AfterFunc(ctx, func() { t.pc.Close() })
 		defer stop()
 		if _, err := t.pc.Write([]byte("S")); err != nil {
-			http.Error(w, "player disconnected", 502)
-			return
+			return errors.New("player disconnected")
 		}
 		src = t.pc
 	} else {
 		req, err := http.NewRequestWithContext(ctx, "GET", t.station.url, nil)
 		if err != nil {
-			http.Error(w, "invalid source", 502)
-			return
+			return errors.New("invalid source")
 		}
 		req.Header.Set("Icy-MetaData", "1")
 		client := http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 7 * time.Second, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		res, err := client.Do(req)
 		if err != nil {
 			slog.Warn("orion_radio_network")
-			http.Error(w, "radio unavailable", 502)
-			return
+			return errors.New("radio unavailable")
 		}
 		defer res.Body.Close()
 		if res.StatusCode != 200 || !strings.HasPrefix(strings.ToLower(res.Header.Get("Content-Type")), "audio/mpeg") {
 			slog.Warn("orion_radio_format", "status", res.StatusCode)
-			http.Error(w, "not MP3", 502)
-			return
+			return errors.New("not MP3")
 		}
 		src = res.Body
 		if header := res.Header.Get("Icy-Metaint"); header != "" && header != "0" {
@@ -249,19 +289,13 @@ func (m *mediaStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				m.mu.Unlock()
 			})
 			if err != nil {
-				http.Error(w, "invalid metadata", 502)
-				return
+				return errors.New("invalid metadata")
 			}
 			src = reader
 		}
 	}
-	slog.Info("orion_stream_started", "desktop", t.pc != nil)
-	w.WriteHeader(200)
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
-	}
-	n, _ := io.Copy(mediaSink{ResponseWriter: w, ctx: ctx}, src)
-	slog.Info("orion_stream_closed", "bytes", n)
+
+	return consume(src)
 }
 
 var seekSubject = regexp.MustCompile(`(?:раунд|куплет|припев|выступлени|участник|интро|заставк|вступлени|глав[аеуы]|эпизод|песн[ию]|музык[иу]|начал|баттл|судейств|интервью|минут|секунд|час[а-я]*|[0-9]:[0-9]|хайлайт|самое интересное)`)

@@ -384,7 +384,13 @@ func main() {
 			n.MediaCommand = assistant.MediaCommand
 			n.OwnsPlayback = assistant.OwnsPlayback
 			n.VoiceCommand = func(ctx context.Context, text string) (string, bool) {
-				answer, handled := live.handle(ctx, text)
+				if voiceAction(text) == "" {
+					if err := live.releaseForStation(ctx); err != nil {
+						return "Не удалось освободить голосовой чат.", true
+					}
+					return "", false
+				}
+				answer, handled := live.handleFrom(ctx, text, livePlayback(live.root, engine))
 				if handled && voiceAction(text) == "start" {
 					assistant.StopMedia()
 				}

@@ -163,3 +163,36 @@ func TestVoiceChatCancelledBeforeDelivery(t *testing.T) {
 		})
 	}
 }
+
+func TestVoiceChatHandsOffAfterControllerExit(t *testing.T) {
+	req, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req = reply.WithPolicy(req)
+	var closed atomic.Bool
+	v := voiceChat{root: t.Context(), enabled: func() bool { return true }, run: func(context.Context) error {
+		defer closed.Store(true)
+		return &liveCommand{text: "включи наше радио"}
+	}}
+	sent := make(chan struct{})
+	_, ok := v.handleFrom(req, "давай поговорим", func(ctx context.Context, s string) error {
+		if !closed.Load() || ctx.Err() != nil || s != "включи наше радио" {
+			t.Error("early dispatch")
+		}
+		close(sent)
+		return nil
+	})
+	if !ok {
+		t.Fatal("not handled")
+	}
+	reply.Delivered(req)
+	awaitVoiceEvent(t, sent)
+}
+
+type badLiveReader struct{}
+
+func (badLiveReader) Read([]byte) (int, error) { panic("bad frame") }
+func TestVoiceChatCorruptFrame(t *testing.T) {
+	if _, err := (guardedAudio{badLiveReader{}}).Read(make([]byte, 100)); err == nil {
+		t.Fatal("corrupt frame")
+	}
+}

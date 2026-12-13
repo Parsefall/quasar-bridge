@@ -36,6 +36,8 @@ func checkMute() error {
 }
 
 type counters struct {
+	Rejected   int `json:"uplink_rejected"`
+	MaxGapMS   int `json:"max_arrival_gap_ms"`
 	Sent       int `json:"sent"`
 	Connection struct {
 		Peer string `json:"peer_state"`
@@ -138,7 +140,7 @@ func stop(c *exec.Cmd) {
 	}
 }
 
-func monitor(ctx context.Context, cancel context.CancelCauseFunc, pid int, duplex bool) {
+func monitor(ctx context.Context, cancel context.CancelCauseFunc, pid, attempt int, duplex bool) {
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
 	var progress streamProgress
@@ -152,6 +154,11 @@ func monitor(ctx context.Context, cancel context.CancelCauseFunc, pid int, duple
 		if checkMute() != nil {
 			cancel(errMute)
 			return
+		}
+		if s.Calls == attempt {
+			s.Calls = 1
+		} else {
+			s.Calls = 0
 		}
 		if active, reason := callState(s, e, pid); !active {
 			cancel(reason)
@@ -280,7 +287,7 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(25 * time.Millisecond))
 		if _, e = conn.Write(pcm[:]); e != nil {
-			return errors.New("voice input unavailable")
+			return errVoiceWrite
 		}
 		sent++
 	}
@@ -317,6 +324,10 @@ func talk(ctx context.Context, length time.Duration, duplex bool) (result error)
 			listener.close()
 			if listener != nil && listener.matched.Load() {
 				writeResult("voice-stop")
+			} else if listener != nil && listener.command != "" && checkMute() == nil && os.Getenv("ORION_STATION_COMMANDS") == "1" {
+				writeResult("handoff")
+				fmt.Println("station-command", listener.command)
+				result = nil
 			}
 		}()
 	}
@@ -417,14 +428,37 @@ func talk(ctx context.Context, length time.Duration, duplex bool) (result error)
 	writeResult("active")
 	callCtx, done := sessionContext(ctx, length)
 	defer done()
-	audioCtx, stopAudio := context.WithCancelCause(callCtx)
-	defer stopAudio(nil)
-	go monitor(audioCtx, stopAudio, pid, duplex)
-	err := capture(audioCtx, true, echo, listener, report)
-	if cause := context.Cause(audioCtx); cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
-		return cause
+	for attempt := 1; ; attempt++ {
+		if attempt > 1 {
+			if err := resumeVoice(callCtx, pid, attempt, echo, report); err != nil {
+				return err
+			}
+		}
+		started := time.Now()
+		audioCtx, stopAudio := context.WithCancelCause(callCtx)
+		go monitor(audioCtx, stopAudio, pid, attempt, duplex)
+		err := capture(audioCtx, true, echo, listener, report)
+		cause := context.Cause(audioCtx)
+		stopAudio(nil)
+		if cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
+			err = cause
+		}
+		if length != 0 || !duplex || callCtx.Err() != nil || (listener != nil && listener.matched.Load()) || time.Since(started) < 15*time.Second || (attempt > 1 && time.Since(started) < 90*time.Second) {
+			return err
+		}
+		current, readErr := control(callCtx, "status")
+		if readErr != nil || checkMute() != nil || !retryVoice(current, pid, attempt, err) {
+			return err
+		}
+		report.Previous = "transport_failure"
+		if errors.Is(err, errDownlink) {
+			report.Previous = "downlink_stalled"
+		}
+		report.Retries++
+		report.Stage = "reconnecting"
+		report.save()
 	}
-	return err
+
 }
 
 func writeResult(value string) {

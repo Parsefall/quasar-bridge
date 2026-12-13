@@ -25,6 +25,8 @@ static const char grammar[] =
     "\"скажи сколько сейчас времени\",\"расскажи мне что ты знаешь\","
     "\"да нет привет хорошо почему мы ещё сегодня сейчас\","
     "\"включи свет выключи музыку громче дальше давай поговорим\","
+    "\"включи наше радио поставь музыку запусти вруби на ютубе\","
+    "\"станция плейлист альбом включи вк радио\","
     "\"закончи разговор\",\"повтори фразу\",\"пожалуйста\",\"[unk]\"]";
 
 // Vosk can group the end of a reply and the next command in one result.
@@ -103,16 +105,94 @@ static int quiet_after_speech(const int16_t *samples, uint64_t energy[12]) {
     return peak > 0 && tail * 50 < peak;
 }
 
-int main(void) {
+// Optional, isolated second pass. Never delay the stop decoder and never
+// store an utterance on disk. A busy recognizer discards the next candidate.
+#include <pthread.h>
+#include <stdatomic.h>
+#include <unistd.h>
+extern VoskRecognizer *vosk_recognizer_new(VoskModel *,float);
+#define N (16000 * 9)
+static struct {
+    VoskModel *model;
+    int16_t pcm[N];
+    size_t n;
+    uint8_t speaking[90];
+    atomic_int busy;
+} task;
+static int16_t segment[N];
+static size_t used_audio;
+static uint8_t speaking[90];
+static int speaker_active(void) {
+    const char *path=getenv("ORION_OUTPUT_FLAG");
+    if (!path) return 0; // synthetic harness
+    char flag[12]={0};
+    FILE *f=fopen(path,"r");
+    if (!f) return 1;
+    int active=!fgets(flag,sizeof flag,f) || strcmp(flag,"listen\n");
+    fclose(f);
+    return active;
+}
+
+static void *decode_command(void *arg) {
+    (void)arg;
+    VoskRecognizer *r=vosk_recognizer_new(task.model,16000);
+    if (r) {
+        vosk_recognizer_set_words(r,1);
+        int rc=vosk_recognizer_accept_waveform(r,(const char*)task.pcm,task.n*2);
+        const char *result=rc<0 ? NULL : vosk_recognizer_final_result(r);
+        const char *first=result?strstr(result,"\"conf\""):NULL;
+        const char *end=first?strchr(first,'}'):NULL;
+        double confidence, start;
+        const char *text=result?strstr(result,"\"text\""):NULL;
+        if (end && number(first,end,"\"start\"",&start) && start<9.0 && !task.speaking[(int)(start*10)] &&
+            number(first,end,"\"conf\"",&confidence) && confidence>=.78 &&
+            text && (text=strchr(text,':')) && (text=strchr(text,'"'))) {
+            const char *limit=strchr(++text,'"');
+            if (limit && limit-text>2 && limit-text<=360 && !memchr(text,'\n',limit-text)) {
+                char msg[400];
+                int n=snprintf(msg,sizeof msg,"command %.*s\n",(int)(limit-text),text);
+                if (n>0 && n<(int)sizeof msg) {
+                    ssize_t written=write(1,msg,(size_t)n);
+                    (void)written;
+                }
+            }
+        }
+        vosk_recognizer_free(r);
+    }
+    memset(task.pcm,0,sizeof task.pcm);
+    atomic_store(&task.busy,0);
+    return NULL;
+}
+static void consider_command(const char *json) {
+    const char *txt=strstr(json,"\"text\"");
+    if (!txt || used_audio>N || used_audio<8000 ||
+        !(strstr(txt,"включи") || strstr(txt,"поставь") || strstr(txt,"вруби") ||
+          strstr(txt,"станция") || strstr(txt,"запусти"))) return;
+    if (atomic_exchange(&task.busy,1)) return;
+    memcpy(task.pcm,segment,used_audio*2);
+    task.n=used_audio;
+    memcpy(task.speaking,speaking,sizeof speaking);
+    pthread_t tid;
+    if (!pthread_create(&tid,NULL,decode_command,NULL)) pthread_detach(tid);
+    else {memset(task.pcm,0,sizeof task.pcm);atomic_store(&task.busy,0);}
+}
+
+int main(int argc,char **argv) {
+    int commands=argc==2 && !strcmp(argv[1],"--commands");
     vosk_set_log_level(-1);
     VoskModel *model = vosk_model_new("model");
     if (!model) return 2;
+    task.model=model;
     VoskRecognizer *r = vosk_recognizer_new_grm(model, 16000, grammar);
     if (!r) return 2;
     vosk_recognizer_set_words(r, 1);
     int16_t buf[1600]; // 100 ms of 16 kHz mono S16_LE
     uint64_t energy[12] = {0};
     while (fread(buf, 1, sizeof buf, stdin) == sizeof buf) {
+        if (commands) {
+            if(used_audio+1600<=N) {memcpy(segment+used_audio,buf,sizeof buf);speaking[used_audio/1600]=speaker_active();}
+            if(used_audio<=N) used_audio+=1600;
+        }
         int final = vosk_recognizer_accept_waveform(r, (const char *)buf, sizeof buf);
         if (final < 0) return 2;
         const char *result = NULL;
@@ -123,11 +203,24 @@ int main(void) {
             if (part && (strstr(part, "заверши чат") || strstr(part, "голосовой")))
                 result = vosk_recognizer_final_result(r);
         }
-        if (result) memset(energy, 0, sizeof energy);
-        if (matches(result)) {
-            if (puts("stop") < 0 || fflush(stdout)) return 2;
+        if (result) {
+            memset(energy, 0, sizeof energy);
+            if (matches(result)) {
+                if (puts("stop") < 0 || fflush(stdout)) return 2;
+            } else if (commands) consider_command(result);
+            if (commands) memset(segment,0,sizeof segment);
+            used_audio=0;
+        } else if (commands && used_audio>48000) {
+            const char *part=vosk_recognizer_partial_result(r);
+            if(part && strstr(part,"\"partial\" : \"\"") && used_audio<=N) {
+               memmove(segment,segment+used_audio-32000,64000);
+               memmove(speaking,speaking+used_audio/1600-20,20);
+               memset(segment+32000,0,(N-32000)*2);
+               used_audio=32000;
+            }
         }
     }
+    if(commands) while(atomic_load(&task.busy)) usleep(10000);
     vosk_recognizer_free(r);
     vosk_model_free(model);
     return ferror(stdin) ? 2 : 0;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -45,9 +46,21 @@ func voiceEnabled() bool {
 func runVoiceChat(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, voiceBinary, "conversation")
 	cmd.Dir = voiceDir
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root"}
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root", "ORION_STATION_COMMANDS=1"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
-	return cmd.Run()
+	out, err := cmd.Output()
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if text, ok := strings.CutPrefix(line, "station-command "); ok && text != "" && len(text) <= 360 {
+			return &liveCommand{text: text}
+		}
+	}
+	return nil
 }

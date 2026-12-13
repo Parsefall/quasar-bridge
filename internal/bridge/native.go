@@ -641,8 +641,14 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		}
 		result := Resolution{Route: "yandex"}
 		var err error
+		if voiceFinal && n.VoiceCommand != nil && p.ctx.Err() == nil {
+			if answer, handled := n.VoiceCommand(p.ctx, text); handled {
+				reply.SuppressListening(p.ctx)
+				result = Resolution{Route: "live", Answer: answer}
+			}
+		}
 		shortcut := p.isText && !p.gated && sound.CurrentPlayback(p.ctx).Present
-		if (voiceFinal && p.ctx.Err() == nil || shortcut) && n.MediaCommand != nil {
+		if result.Route == "yandex" && (voiceFinal && p.ctx.Err() == nil || shortcut) && n.MediaCommand != nil {
 			mediaCtx := p.ctx
 			if shortcut {
 				mediaCtx = sound.WithShortcut(mediaCtx)
@@ -650,12 +656,6 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			if answer, handled := n.MediaCommand(mediaCtx, text); handled {
 				reply.SuppressListening(p.ctx)
 				result = Resolution{Route: "playback", Answer: answer}
-			}
-		}
-		if result.Route == "yandex" && voiceFinal && n.VoiceCommand != nil && p.ctx.Err() == nil {
-			if answer, handled := n.VoiceCommand(p.ctx, text); handled {
-				reply.SuppressListening(p.ctx)
-				result = Resolution{Route: "live", Answer: answer}
 			}
 		}
 		if result.Route == "yandex" && n.resolver != nil && strings.TrimSpace(text) != "" {

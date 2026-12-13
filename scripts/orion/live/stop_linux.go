@@ -1,10 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
-	"io"
 	"os"
+	"strings"
 	"sync/atomic"
 )
 
@@ -16,6 +17,7 @@ type stopListener struct {
 	done     chan struct{}
 	shutdown context.CancelFunc
 	matched  atomic.Bool
+	command  string
 }
 
 const stopDir = root + "/stop-ru"
@@ -26,8 +28,11 @@ func listenForStop(parent context.Context, endCall context.CancelFunc) (*stopLis
 	}
 	ctx, cancel := context.WithCancel(parent)
 	cmd := start(ctx, stopDir+"/listen")
+	if os.Getenv("ORION_STATION_COMMANDS") == "1" {
+		cmd.Args = append(cmd.Args, "--commands")
+	}
 	cmd.Dir = stopDir
-	cmd.Env = []string{"LD_LIBRARY_PATH=" + stopDir, "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1"}
+	cmd.Env = []string{"LD_LIBRARY_PATH=" + stopDir, "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1", "ORION_OUTPUT_FLAG=" + outputFlag}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -61,9 +66,22 @@ func listenForStop(parent context.Context, endCall context.CancelFunc) (*stopLis
 	}()
 	go func() {
 		defer close(l.done)
-		var signal [5]byte
-		if _, err := io.ReadFull(output, signal[:]); err == nil && string(signal[:]) == "stop\n" {
-			l.matched.Store(true)
+		scan := bufio.NewScanner(output)
+		for scan.Scan() {
+			if ctx.Err() != nil {
+				break
+			}
+			line := scan.Text()
+			if line == "stop" {
+				l.matched.Store(true)
+				break
+			}
+			if text, ok := strings.CutPrefix(line, "command "); ok && os.Getenv("ORION_STATION_COMMANDS") == "1" {
+				if cmd := stationCommand(text); cmd != "" && checkMute() == nil {
+					l.command = cmd
+					break
+				}
+			}
 		}
 		// With the module installed, loss of the local stop control ends the call.
 		if ctx.Err() == nil {
