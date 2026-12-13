@@ -104,6 +104,7 @@ type callReport struct {
 	Frames, Channel, Changes, Input, Processed int
 	Received, MicFrames, MicNonzero, Audible   int
 	Playback, Overlap, Boosted, Resync         int
+	EchoLagMS, EchoCorrelation                 int
 }
 
 func (d *callReport) save() {

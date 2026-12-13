@@ -18,6 +18,23 @@ const echoPath = runtimeDir + "/speaker.pcm"
 const echoConf = root + "/orion-asound.conf"
 
 type block = [samples * 2]byte
+
+// Keep the clock and jitter margin of the playback reader unchanged. Delay
+// capture by three 10 ms blocks so Speex receives the reference before the
+// corresponding echo. The queue belongs to one call and is never drained
+// into the next call or after mute.
+type captureDelay struct {
+	frames [3]block
+	next   int
+}
+
+func (d *captureDelay) push(in block) block {
+	out := d.frames[d.next]
+	d.frames[d.next] = in
+	d.next = (d.next + 1) % len(d.frames)
+	return out
+}
+
 type echoPipe struct {
 	fifo                   *os.File
 	worker                 *exec.Cmd
@@ -30,6 +47,8 @@ type echoPipe struct {
 	jumps, active, overlap int
 	boosted                int
 	gain                   float64
+	delay                  captureDelay
+	timing                 echoTiming
 }
 
 // Stereo 48 kHz reference -> 16 kHz mono. Uses the same 21-tap low-pass as capture.
@@ -100,6 +119,7 @@ func newEcho(ctx context.Context) (*echoPipe, error) {
 }
 
 func (a *echoPipe) close() {
+	a.delay = captureDelay{}
 	if a.input != nil {
 		_ = a.input.Close()
 	}
@@ -159,6 +179,8 @@ func (a *echoPipe) process(in block, playing bool) (out block, e error) {
 	if e != nil {
 		return out, e
 	}
+	in = a.delay.push(in)
+	a.timing.add(in, ref)
 	var pair [samples * 4]byte
 	copy(pair[:], in[:])
 	copy(pair[samples*2:], ref[:])

@@ -201,6 +201,9 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 	var health micHealth
 	var sent, blocked, frames int
 	var lastSpeech time.Time
+	if echo != nil && report != nil {
+		defer func() { report.EchoLagMS, report.EchoCorrelation = echo.timing.estimate() }()
+	}
 	defer func() {
 		fmt.Printf("local frames=%d sent=%d blocked=%d channel=%d peak_rms=", frames, sent, blocked, p.selected)
 		for _, v := range p.max {
@@ -261,6 +264,7 @@ func capture(ctx context.Context, talk bool, echo *echoPipe, listener *stopListe
 					report.Processed++
 				}
 				if frames == 100 || frames%500 == 0 {
+					report.EchoLagMS, report.EchoCorrelation = echo.timing.estimate()
 					report.save()
 				}
 			}
