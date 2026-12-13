@@ -257,3 +257,26 @@ func TestOrionPlayerAckScope(t *testing.T) {
 		t.Fatal("acknowledgment not scoped to one speaker request")
 	}
 }
+
+func TestOrionResumeAliases(t *testing.T) {
+	StopMedia()
+	defer StopMedia()
+	for _, word := range []string{"продолжи", "продолжай", "играй", "плей", "play"} {
+		for _, shortcut := range []bool{false, true} {
+			text := "Алиса, " + word + "!"
+			var requests []sound.Request
+			ctx := sound.WithPlayer(t.Context(), func(_ context.Context, r sound.Request) error { requests = append(requests, r); return nil })
+			if shortcut {
+				text = word
+				ctx = sound.WithShortcut(ctx)
+			}
+			localStreams.mu.Lock()
+			localStreams.paused = &bookmark{station: &radioCatalog[2]}
+			localStreams.mu.Unlock()
+			if answer, ok := MediaCommand(ctx, text); !ok || answer != "Продолжаю." || len(requests) != 1 || requests[0].Title != radioCatalog[2].Name || requests[0].URL == "" {
+				t.Fatalf("%s: wrong source or action %q", text, answer)
+			}
+			StopMedia()
+		}
+	}
+}

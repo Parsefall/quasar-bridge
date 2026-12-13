@@ -136,7 +136,7 @@ func TestPlaybackDirectivePreservesIdentityAndOffset(t *testing.T) {
 }
 
 func TestOrionFirmwareShortcuts(t *testing.T) {
-	for _, phrase := range []string{"пауза", "продолжи"} {
+	for _, phrase := range []string{"пауза", "продолжи", "продолжай", "играй", "плей", "play"} {
 		t.Run(phrase, func(t *testing.T) {
 			n, up, down := soundSession(t, resolverFunc(func(context.Context, string) (Resolution, error) {
 				t.Error("firmware transport shortcut reached generic resolver")
@@ -148,7 +148,7 @@ func TestOrionFirmwareShortcuts(t *testing.T) {
 					t.Error("bad shortcut scope")
 				}
 				req := sound.Request{Command: "stop"}
-				if text == "продолжи" {
+				if text != "пауза" {
 					req = sound.Request{URL: "http://127.0.0.1:8443/orion-media/bookmark.mp3", StreamID: "restored"}
 				}
 				if err := sound.Play(ctx, req); err != nil {
@@ -165,7 +165,7 @@ func TestOrionFirmwareShortcuts(t *testing.T) {
 			}
 			dirs := finalSoundDirectives(t, down)
 			want := "audio_stop"
-			if phrase == "продолжи" {
+			if phrase != "пауза" {
 				want = "audio_play"
 			}
 			if len(up) != 0 || len(dirs) != 1 || dirs[0].GetName() != want {
