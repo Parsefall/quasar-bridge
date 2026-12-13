@@ -89,6 +89,14 @@ func requestSeek(ctx context.Context, path, text string) string {
 	return requestControl(ctx, path, text).Status
 }
 
+func Bookmark(ctx context.Context) State {
+	s := requestControl(ctx, socket+".control", "@bookmark")
+	if s.Status == "invalid" {
+		return Current(ctx)
+	}
+	return s
+}
+
 func Current(ctx context.Context) State {
 	return requestControl(ctx, socket+".control", "@state")
 }

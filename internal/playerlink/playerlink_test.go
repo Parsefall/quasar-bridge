@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -133,5 +134,27 @@ func TestOrionResumeProtocol(t *testing.T) {
 	s.Status = "offline"
 	if s.CanResume() {
 		t.Fatal("stale bookmark")
+	}
+}
+
+func TestOrionCloseVideoDoesNotStartStream(t *testing.T) {
+	if (Request{CloseVideo: "12345678901", Query: "unexpected"}).valid() || (Request{CloseVideo: "bad"}).valid() {
+		t.Fatal("invalid close")
+	}
+	a, b := net.Pipe()
+	defer b.Close()
+	_ = b.SetDeadline(time.Now().Add(2 * time.Second))
+	input := make(chan string, 1)
+	input <- "closed"
+	var out strings.Builder
+	done := make(chan error, 1)
+	go func() { defer a.Close(); done <- serve(a, input, &out) }()
+	line := "{\"close_video\":\"12345678901\"}\n"
+	if _, err := io.WriteString(b, line); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := bufio.NewReader(b).ReadString('\n')
+	if err != nil || ack != "closed\n" || <-done != nil || out.String() != line {
+		t.Fatal(ack, err)
 	}
 }

@@ -20,6 +20,13 @@ type bookmark struct {
 	state   playerlink.State
 }
 
+func (m *mediaStreams) release(b *bookmark) error {
+	if b != nil && b.station == nil && b.state.CanResume() && m.closePaused != nil {
+		return m.closePaused(b.state.Video)
+	}
+	return nil
+}
+
 type playbackInfo struct {
 	Source   string   `json:"source"`
 	Status   string   `json:"status"`
@@ -160,7 +167,9 @@ func transportAction(raw string) string {
 		return "pause"
 	case "продолжить", "продолжи играть", "продолжи видео", "продолжи ютуб", "продолжи радио", "возобнови радио", "продолжи на ютубе", "дальше играй", "играй", "снять с паузы", "сними паузу", "воспроизведи дальше", "продолжи воспроизведение на ютубе", "продолжай воспроизведение":
 		return "resume"
-	case "останови радио", "останови видео", "выключи видео", "выключи ютуб", "останови ютуб", "выключи воспроизведение":
+	case "закрой ютуб", "закрой youtube", "закрой ютьюб", "закрой ютюб", "закрой видео", "закрой ролик", "выключи youtube", "выключи ютуб", "останови ютуб":
+		return "close_youtube"
+	case "останови радио", "останови видео", "выключи видео", "выключи воспроизведение":
 		return "stop"
 	case "поставь лайк", "поставь дизлайк":
 		return "rating"
@@ -189,7 +198,7 @@ func MediaCommand(ctx context.Context, raw string) (string, bool) {
 		}
 		return SeekMedia(ctx, raw)
 	}
-	return localStreams.control(ctx, action, playerlink.Current)
+	return localStreams.control(ctx, action, playerlink.Bookmark)
 }
 
 // A firmware pause may complete locally and cancel its TextInput before
@@ -237,6 +246,10 @@ func (m *mediaStreams) park(ctx context.Context, t *streamTicket, b *bookmark, r
 }
 
 func (m *mediaStreams) control(ctx context.Context, action string, read func(context.Context) playerlink.State) (string, bool) {
+	youtubeOnly := action == "close_youtube"
+	if youtubeOnly {
+		action = "stop"
+	}
 	if ctx.Err() != nil && !(sound.Shortcut(ctx) && (action == "pause" || action == "stop")) {
 		return "Запрос отменён.", true
 	}
@@ -248,10 +261,16 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 	t, b := m.current, m.paused
 	if t == nil && b == nil {
 		m.mu.Unlock()
+		if youtubeOnly {
+			return "Ютуб уже закрыт.", true
+		}
 		return "", false
 	}
 	isRadio := (t != nil && t.station != nil) || (t == nil && b.station != nil)
 	m.mu.Unlock()
+	if youtubeOnly && isRadio {
+		return "Ютуб уже закрыт.", true
+	}
 	slog.Info("orion_control", "action", action, "radio", isRadio, "paused", t == nil)
 	switch action {
 	case "info":
@@ -266,19 +285,24 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 		return "Пауза.", true
 	case "stop":
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		if t != m.current || b != m.paused {
+			m.mu.Unlock()
 			return "Источник уже изменился.", true
 		}
 		if t != nil {
 			err := sound.Play(ctx, sound.Request{Command: "stop"})
 			if err != nil && !(sound.Shortcut(ctx) && ctx.Err() != nil) {
+				m.mu.Unlock()
 				return "Не удалось остановить воспроизведение.", true
 			}
 		}
 		m.generation++
 		m.paused = nil
 		m.closeLocked()
+		m.mu.Unlock()
+		if err := m.release(b); err != nil {
+			return "Воспроизведение остановлено. ПК не подтвердил закрытие вкладки.", true
+		}
 		return "Остановила.", true
 	case "resume":
 		if t != nil {
@@ -309,10 +333,15 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 	return "", false
 }
 
+var regexpCloseVeto = regexp.MustCompile(`(?:^| )(?:не (?:закрывай|закрыть|выключай|останавливай|трогай)|зачем|когда|почему|объясни|расскажи|пауза|паузу|продолжи|продолжай|возобнови)(?: |$)`)
 var conversationalRequest = regexp.MustCompile(`^(?:алиса )?(?:пожалуйста )?(?:можешь |можно |давай |будь добра |я хочу |не могла бы ты )?(?:ты )?(.+?) ?(?:пожалуйста)?$`)
 
 // The model may select a matching action, never supply new command text.
 func requestedControl(text, action string) bool {
+	if action == "close_youtube" {
+		verb := transportAction(text)
+		return text != "" && !regexpCloseVeto.MatchString(text) && (verb == "" || verb == "stop" || verb == "close_youtube")
+	}
 	switch action {
 	case "pause", "resume", "stop", "next", "previous", "restart":
 	default:

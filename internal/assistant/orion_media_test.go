@@ -16,18 +16,13 @@ func mediaConfig() MCPServerConfig {
 }
 
 func TestOrionMediaRoutes(t *testing.T) {
-	for s, want := range map[string]string{
-		"Алиса, включи на ютубе Кино Группа крови": "кино группа крови",
-		"Включи песню Кино на YouTube!":            "кино",
-		"Включи мою волну":                         "",
-		"не включай видео на ютубе":                "",
-		"Включи на YouTube https://example.com":    "",
-		"Что за видео на Ютубе":                    "",
-		"Поставь на ютубе Кино и позвони маме":     "",
-	} {
-		if got := youtubeQuery(mediaText(s)); got != want {
-			t.Errorf("%q => %q want %q", s, got, want)
+	for _, s := range []string{"не включай видео на ютубе", "Включи на YouTube https://example.com", "Что за видео на Ютубе", "Поставь на ютубе Кино и позвони маме", "Включи мою волну"} {
+		if q := modelYouTubeQuery(mediaText(s), "Кино"); q != "" {
+			t.Errorf("%q => %q", s, q)
 		}
+	}
+	if got := modelYouTubeQuery("включи еще раз баттл", "Кубок МЦ: Yanix / Obladaet"); got != "Кубок МЦ Yanix Obladaet" {
+		t.Fatal(got)
 	}
 	for _, s := range []string{"Алиса, включи песню Кино Группа крови", "Поставь мою волну!", "Поставь альбом Кино", "включи музыку"} {
 		if !musicRequest(s) {
@@ -131,6 +126,9 @@ func TestOrionMediaTerminal(t *testing.T) {
 }
 
 func TestOrionYouTubeFollowup(t *testing.T) {
+	if mediaSeekText("поставь баттл яникса против обладает") != "" {
+		t.Fatal("named battle treated as a seek")
+	}
 	cfg := mediaConfig()
 	cfg.AllowedTools = []string{"play_youtube"}
 	tools := &Tools{Config: Config{MCPServers: []MCPServerConfig{cfg}}}
@@ -139,8 +137,10 @@ func TestOrionYouTubeFollowup(t *testing.T) {
 		ok         bool
 	}{
 		{"включи кубок мц", `{"query":"Кубок МЦ"}`, true},
+		{"поставь баттл яникса против обладает", `{"query":"Yanix vs Obladaet"}`, true},
 		{"яникс против обладает", `{"query":"Кубок МЦ Яникс против Обладает"}`, true},
-		{"включи на ютубе ролик кубок мц", "{}", true},
+		{"включи на ютубе ролик кубок мц", "{}", false},
+		{"включи кубок мц", `{"query":"Кубок МЦ: Yanix vs Obladaet"}`, true},
 		{"не включай видео", `{"query":"test"}`, false},
 		{"что за трек", `{"query":"test"}`, false},
 		{"запусти ролик", `{"query":"https://example.com"}`, false},

@@ -30,14 +30,15 @@ type streamTicket struct {
 	cancel  context.CancelFunc
 }
 type mediaStreams struct {
-	pauseMu    sync.Mutex
-	mu         sync.Mutex
-	current    *streamTicket
-	paused     *bookmark
-	generation uint64
+	closePaused func(string) error
+	pauseMu     sync.Mutex
+	mu          sync.Mutex
+	current     *streamTicket
+	paused      *bookmark
+	generation  uint64
 }
 
-var localStreams mediaStreams
+var localStreams = mediaStreams{closePaused: playerlink.ClosePaused}
 
 const streamPrefix = "/orion-media/"
 
@@ -54,10 +55,12 @@ func RegisterMedia(mux *http.ServeMux, servers []MCPServerConfig) {
 // Release the desktop process and radio bandwidth even in that case.
 func StopMedia() {
 	localStreams.mu.Lock()
-	defer localStreams.mu.Unlock()
+	saved := localStreams.paused
 	localStreams.generation++
 	localStreams.paused = nil
 	localStreams.closeLocked()
+	localStreams.mu.Unlock()
+	localStreams.release(saved)
 }
 func (m *mediaStreams) closeLocked() {
 	t := m.current
@@ -133,6 +136,7 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 		return errors.New("запрос отменён")
 	}
 	m.closeLocked()
+	old := m.paused
 	if saved == nil {
 		m.paused = nil
 	}
@@ -146,6 +150,9 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 		}
 	})
 	m.mu.Unlock()
+	if s != nil && saved == nil {
+		m.release(old)
+	}
 	r.URL = "http://127.0.0.1:8443" + t.path
 	if err := sound.Play(ctx, r); err != nil {
 		m.retire(t)
@@ -236,12 +243,15 @@ func (m *mediaStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 var seekSubject = regexp.MustCompile(`(?:раунд|куплет|припев|выступлени|участник|интро|заставк|вступлени|глав[аеуы]|эпизод|песн[ию]|музык[иу]|начал|баттл|судейств|интервью|минут|секунд|час[а-я]*|[0-9]:[0-9]|хайлайт|самое интересное)`)
 
+// A named battle is a new video, not a request to jump to round one.
+var namedBattle = regexp.MustCompile(`^(?:включи|поставь|запусти|вруби) (?:мне )?(?:[а-яё0-9]+ )?батт?л .+`)
+
 var seekPattern = regexp.MustCompile(`^(?:перемотай|отмотай|промотай|перемотка|мотай|прокрути|перемести|перемотать|перейди (?:на|к)|переключи(?:сь)? на|пропусти заставку|начни сначала|верни(?:сь)? (?:на|к)|начни (?:с|сначала)|(?:включи|поставь|повтори|пропусти) (?:[а-яё0-9]+ )?(?:раунд|куплет|глав|вступлени|интро|припев|баттл|судейство|интервью|выступлени)|(?:перв[а-я]+|втор[а-я]+|трет[а-я]+|следующ[а-я]+|предыдущ[а-я]+|этот|текущ[а-я]+|[0-9]+) (?:раунд|куплет|глава|припев|выступление)|(?:на |к )?начал[оу] (?:раунда|куплета|музыки|песни|баттла|главы)|(?:назад|впер[её]д) (?:на )?(?:[0-9а-яё]+ ){0,2}(?:секунд[а-я]*|минут[а-я]*))`)
 
 func mediaSeekText(raw string) string {
 	text := strings.TrimPrefix(mediaText(raw), "алиса ")
 	text = strings.TrimPrefix(text, "пожалуйста ")
-	if !seekSubject.MatchString(text) || len(text) > 300 || !seekPattern.MatchString(text) || strings.Contains(text, " не ") || strings.ContainsAny(text, ";/") {
+	if namedBattle.MatchString(text) || !seekSubject.MatchString(text) || len(text) > 300 || !seekPattern.MatchString(text) || strings.Contains(text, " не ") || strings.ContainsAny(text, ";/") {
 		return ""
 	}
 	return text

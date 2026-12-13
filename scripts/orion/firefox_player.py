@@ -90,7 +90,7 @@ const title = document.querySelector('ytd-watch-metadata h1')?.textContent?.trim
               document.title.replace(/ - YouTube$/, "").trim();
 const channel = document.querySelector('ytd-watch-metadata #owner #channel-name a')?.textContent?.trim();
 return {title:title.slice(0,160),channel:(channel||"").slice(0,80),video,chapters:chapters.slice(0,160),seconds:el.currentTime,length:el.duration,data:p.queue.splice(0,8),done:p.done,error:p.error,muted:el.muted,
-        active:!el.paused && el.currentTime>0 && !p.track.muted};
+        active:!el.paused && el.readyState>=2 && el.currentTime>0 && p.track.readyState==="live"};
 """
 
 
@@ -126,6 +126,7 @@ class Firefox:
         self.autoskips=0
         self.video=""
         self.resume_at=None
+        self.park_until=0
 
     def request(self, method, path, body=None, timeout=3):
         data = json.dumps(body).encode() if body is not None else None
@@ -225,7 +226,9 @@ class Firefox:
             if time.monotonic()>=self.manual_until:
                 target=self.timeline.after_skips(current)
         else:
-            if text=="@state":
+            if text in ("@state","@bookmark"):
+                if text=="@bookmark":
+                    self.park_until=time.monotonic()+3
                 chapter=next((m.title for m in reversed(self.timeline.marks) if m.start<=current),"")
                 callback({"status":"playing" if value.get("active") else "buffering",
                           "video":self.video,"title":value.get("title","")[:160],
@@ -246,6 +249,7 @@ class Firefox:
         elif success:self.autoskips+=1
 
     def packets(self, stop):
+        previous_position=None
         poll_at=0
         deadline = time.monotonic() + 22
         while not stop.is_set() and time.monotonic() < deadline:
@@ -260,8 +264,11 @@ class Firefox:
                     self.resume_at=None
                     self.manual_until=time.monotonic()+3
                 self.navigate(value)
-                if value.get("active"):
+                # A recaptured track can report muted even with real packets.
+                # Require the muted tab's playback clock to keep advancing.
+                if value.get("active") and value.get("seconds") != previous_position:
                     deadline = time.monotonic() + 15
+                    previous_position=value.get("seconds")
                 for packet in value.get("data", []):
                     yield base64.b64decode(packet, validate=True)
                 if value.get("done"):
@@ -269,6 +276,40 @@ class Firefox:
             stop.wait(.09)
         if not stop.is_set():
             raise RuntimeError("No playback from YouTube")
+
+    def suspend(self):
+        # Tear down capture before retaining a muted, paused tab. A new
+        # encoder on resume must receive a fresh Ogg header.
+        script = """
+        const p=window.orionPipe;
+        if(!p || !p.el || p.el.ended || p.el.mediaKeys ||
+           location.origin!=='https://www.youtube.com' ||
+           new URL(location.href).searchParams.get("v")!==arguments[0]) return false;
+        p.el.muted=true;
+        p.el.pause();
+        if(p.rec.state!=="inactive") p.rec.stop();
+        p.track.stop();
+        delete window.orionPipe;
+        return p.el.paused && p.el.muted;
+        """
+        self.park_until=0
+        return self.request("POST",self.session+"/execute/sync",{"script":script,"args":[self.video]})
+
+    def restore(self, position):
+        script = """
+        const el=document.querySelector("video.html5-main-video");
+        if(!el || !el.muted || !el.paused || el.ended || el.mediaKeys ||
+           location.origin!=='https://www.youtube.com' ||
+           new URL(location.href).searchParams.get("v")!==arguments[0] ||
+           !Number.isFinite(el.duration) || arguments[1]>=el.duration) return false;
+        el.currentTime=arguments[1];
+        return true;
+        """
+        if not self.request("POST",self.session+"/execute/sync",{"script":script,"args":[self.video,position]}):
+            return False
+        self.commands=queue.Queue(maxsize=1)
+        self.resume_at=position
+        return True
 
     def close(self):
         if self.session:

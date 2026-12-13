@@ -327,7 +327,13 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 		case "play_youtube":
 			value = mediaAction{answer: "Открываю YouTube на компьютере."}
 			if sound.Simulated(ctx) {
-				value = mediaAction{answer: "Проверка YouTube без запуска проигрывателя."}
+				var query string
+				if len(result.Content) == 1 {
+					if item, ok := result.Content[0].(*mcp.TextContent); ok {
+						_ = json.Unmarshal([]byte(item.Text), &query)
+					}
+				}
+				value = mediaAction{answer: "Проверка YouTube без запуска проигрывателя. Поиск «" + query + "»."}
 			}
 		}
 	}

@@ -1,9 +1,10 @@
 """State and resume tests, no account, sound, geckodriver or network required."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
+import time
 
 from firefox_player import Firefox
-from youtube_player import Desktop
+from youtube_player import Desktop, PAUSE_SECONDS
 
 
 class StateTest(unittest.TestCase):
@@ -19,6 +20,38 @@ class StateTest(unittest.TestCase):
         self.assertEqual(results, [{"status": "playing", "video": browser.video,
                                     "title": "Artist and title", "channel": "Official",
                                     "chapter": "Round 2", "position": 124.5, "duration": 290}])
+
+    @patch("youtube_player.threading.Timer")
+    def test_idle_deadline_and_explicit_close(self, timer):
+        self.assertEqual(PAUSE_SECONDS, 1200)
+        desktop = Desktop(None, None, False)
+
+        def pause():
+            browser = desktop.browser = Mock(video="A9b_12-c3De", park_until=time.monotonic()+3)
+            desktop.reader = Mock()
+            desktop.reader.is_alive.return_value = False
+            desktop.stop(allow_idle=True)
+            self.assertIs(desktop.idle, browser)
+            self.assertEqual(timer.call_args.args[0], 1200)
+            browser.close.assert_not_called()
+            return browser
+
+        first = pause()
+        self.assertIs(desktop.take_idle(first.video), first)
+        timer.return_value.cancel.assert_called_once()
+        desktop.expire(first)
+        first.close.assert_not_called()
+        second = pause()
+        desktop.expire(first)
+        second.close.assert_not_called()
+        desktop.close_idle("00000000000")
+        second.close.assert_not_called()
+        desktop.close_idle(second.video)
+        second.close.assert_called_once()
+        last = pause()
+        timer.call_args.args[1](*timer.call_args.kwargs["args"])
+        last.close.assert_called_once()
+        self.assertIsNone(desktop.idle)
 
     def test_resume_rejects_bad_bookmarks_before_open(self):
         desktop = Desktop(None, None, False)

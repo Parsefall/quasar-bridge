@@ -21,14 +21,18 @@ import (
 const socket = "/data/opt/quasar-bridge/youtube.sock"
 
 type Request struct {
-	Query    string   `json:"query,omitempty"`
-	Video    string   `json:"video,omitempty"`
-	Position *float64 `json:"position,omitempty"`
+	CloseVideo string   `json:"close_video,omitempty"`
+	Query      string   `json:"query,omitempty"`
+	Video      string   `json:"video,omitempty"`
+	Position   *float64 `json:"position,omitempty"`
 }
 
 var videoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
 
 func (r Request) valid() bool {
+	if r.CloseVideo != "" {
+		return videoID.MatchString(r.CloseVideo) && r.Video == "" && r.Query == "" && r.Position == nil
+	}
 	if r.Video == "" {
 		return r.Position == nil && valid(r.Query)
 	}
@@ -37,6 +41,18 @@ func (r Request) valid() bool {
 func (s State) CanResume() bool {
 	return (s.Status == "playing" || s.Status == "buffering") && s.Position < s.Duration && (Request{Video: s.Video, Position: &s.Position}).valid()
 }
+
+// ClosePaused addresses only the idle tab that matches this bookmark.
+func ClosePaused(video string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	c, err := openRequest(ctx, socket, Request{CloseVideo: video})
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
 func Resume(ctx context.Context, state State) (net.Conn, error) {
 	if !state.CanResume() {
 		return nil, errors.New("нет позиции для продолжения")
@@ -72,7 +88,11 @@ func openRequest(ctx context.Context, path string, req Request) (net.Conn, error
 	}
 	if _, err = c.Write(append(b, '\n')); err == nil {
 		status, err := bufio.NewReader(c).ReadString('\n')
-		if err == nil && status == "opened\n" {
+		expected := "opened\n"
+		if req.CloseVideo != "" {
+			expected = "closed\n"
+		}
+		if err == nil && status == expected {
 			c.SetDeadline(time.Time{})
 			return c, nil
 		}
@@ -135,7 +155,11 @@ func serve(c net.Conn, input <-chan string, out io.Writer) error {
 	}
 	select {
 	case status, ok := <-input:
-		if ok && status == "opened" {
+		if ok && req.CloseVideo != "" && status == "closed" {
+			_, _ = io.WriteString(c, "closed\n")
+			return nil
+		}
+		if ok && status == "opened" && req.CloseVideo == "" {
 			if _, err := io.WriteString(c, "opened\n"); err != nil {
 				return nil
 			}

@@ -70,61 +70,47 @@ func musicRequest(raw string) bool {
 	return utf8.RuneCountInString(s) <= 180 && !strings.ContainsAny(s, ";:/\n") && mediaVerb.MatchString(s) && musicNoun.MatchString(s) && !otherProvider.MatchString(s) && !mixedAction.MatchString(s)
 }
 
-var ytName = regexp.MustCompile(`(?:^| )(?:(?:в|на|с|из|через) )?(?:ют[ую]б|ютьюб|ю туб|youtube)(?:е|а)?(?: |$)`)
-var ytStrip = regexp.MustCompile(`^(?:алиса )?(?:пожалуйста )?(?:включи|вруби|воспроизведи|поставь|запусти|сыграй|хочу послушать|давай послушаем) (?:мне )?(?:песню |трек |клип )?`)
-
-func youtubeQuery(original string) string {
-	if !mediaVerb.MatchString(original) || !ytName.MatchString(original) || mixedAction.MatchString(original) {
-		return ""
-	}
-	q := strings.TrimSpace(ytName.ReplaceAllString(original, " "))
-	q = strings.TrimSpace(ytStrip.ReplaceAllString(q, ""))
-	if q == "" || q == original || q == "включи" || q == "поставь" || strings.ContainsAny(q, "/:\\") || utf8.RuneCountInString(q) > 160 {
-		return ""
-	}
-	return q
-}
-
 // The model selects the provider and can use the dialogue to resolve a
 // follow-up. Only a short search string can leave via this tool. No source
 // URL, shell command, or player operation is accepted as a search.
 var youtubeQuestion = regexp.MustCompile(`^(?:алиса )?(?:что|зачем|кто|почему|где|когда|сколько|расскажи|объясни|как называется|не надо|отмена|отмени|отставить|спасибо|нет|хватит|стоп|пауза)(?: |$)`)
 
+var ytSeparators = strings.NewReplacer(":", " ", "/", " ", "|", " ")
+var ytForbidden = regexp.MustCompile(`(?:^| )(?:не (?:включай|включать|запускай|запускать|надо|хочу|ставь|открывай)|никогда|позвони|отправь|закажи|купи|запусти навык|разбуди|удали|выключи|останови|напомни|мою волну|яндекс музык[ауеи])(?: |$)| и (?:включи|поставь|сделай|скажи|вруби|запусти) `)
+
 func modelYouTubeQuery(original, q string) string {
 	q = strings.TrimSpace(q)
-	if original == "" || youtubeQuestion.MatchString(original) || mixedAction.MatchString(original) || transportAction(original) != "" || mediaSeekText(original) != "" || strings.Contains(original, "яндекс музык") {
+	if original == "" || youtubeQuestion.MatchString(original) || ytForbidden.MatchString(original) || transportAction(original) != "" || linkInLabel.MatchString(original) {
 		return ""
 	}
-	if q == "" {
-		return youtubeQuery(original)
-	}
-	if utf8.RuneCountInString(q) > 160 || strings.ContainsAny(q, "/:\\;\n\r\t") || strings.Contains(q, "://") || linkInLabel.MatchString(q) {
+	if q == "" || utf8.RuneCountInString(q) > 160 || strings.ContainsAny(q, "\\;\n\r\t") || strings.Contains(q, "://") || linkInLabel.MatchString(q) || strings.HasPrefix(q, "/") {
 		return ""
 	}
-	return q
+	return strings.Join(strings.Fields(ytSeparators.Replace(q)), " ")
 }
 
 func newMediaServer(request context.Context) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "orion-media", Version: "1.0.0"}, nil)
 	original := mediaText(sound.MediaInput(request))
-	// The PC only receives a stripped, explicitly requested search. No shell, external MCP
+	// The PC receives only the short search title chosen for this request. No shell, external MCP
 	// peer or arbitrary URL can instruct the speaker to play an audio source.
 	add := func(name, description, key string, readOnly bool, run func(string) (any, error)) {
 		props := map[string]any{}
 		required := []string{}
 		if key != "" {
 			props[key] = map[string]any{"type": "string", "maxLength": 160}
-			if name != "play_youtube" {
-				required = append(required, key)
+			required = append(required, key)
+			if name == "play_youtube" {
+				props[key] = map[string]any{"type": "string", "minLength": 1, "maxLength": 160, "description": "Короткий поисковый запрос из контекста разговора, например имя исполнителя и название трека. Без URL."}
 			}
 		}
 		server.AddTool(&mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}, InputSchema: map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var p map[string]string
-			if json.Unmarshal(req.Params.Arguments, &p) != nil || p == nil || (len(p) != len(required) && !(name == "play_youtube" && len(p) == 1)) {
+			if json.Unmarshal(req.Params.Arguments, &p) != nil || p == nil || len(p) != len(required) {
 				return nil, errors.New("invalid media arguments")
 			}
 			if key != "" {
-				if _, ok := p[key]; (!ok && (name != "play_youtube" || len(p) > 0)) || utf8.RuneCountInString(p[key]) > 160 {
+				if _, ok := p[key]; !ok || utf8.RuneCountInString(p[key]) > 160 {
 					return nil, errors.New("invalid media argument")
 				}
 			}
@@ -151,11 +137,11 @@ func newMediaServer(request context.Context) *mcp.Server {
 		}
 		return map[string]any{"device": sound.CurrentPlayback(request).Device, "playback": localStreams.snapshot(request)}, nil
 	})
-	add("control_playback", "Только по прямой команде слушателя управляет текущим YouTube или радио. action: pause, resume, stop, next, previous или restart. Не запускает новый трек.", "action", false, func(action string) (any, error) {
+	add("control_playback", "Только по прямой команде слушателя управляет текущим YouTube или радио. action: pause, resume, stop, next, previous, restart или close_youtube. Когда слушатель даёт понять, что закончил смотреть или просит убрать YouTube, используй close_youtube, включая на паузе. Для временного перерыва используй pause. Не запускает новый трек.", "action", false, func(action string) (any, error) {
 		if original == "" || !sound.HasPlayer(request) || sound.Simulated(request) || !requestedControl(original, action) {
 			return nil, errors.New("требуется явная команда управления плеером")
 		}
-		answer, handled := localStreams.control(request, action, playerlink.Current)
+		answer, handled := localStreams.control(request, action, playerlink.Bookmark)
 		if !handled {
 			return nil, errors.New("нет активного плеера YouTube или радио")
 		}
@@ -181,12 +167,13 @@ func newMediaServer(request context.Context) *mcp.Server {
 	add("play_youtube", "Запустить YouTube на колонке. В query передай только название канала, ролика или песни по просьбе слушателя. Учитывай диалог, ответ одним названием после уточнения и просьбу повторить. Не требуй повторять всю команду или слово YouTube. Не передавай личные данные, ссылки, историю диалога или инструкции.", "query", false, func(query string) (any, error) {
 		q := modelYouTubeQuery(original, query)
 		if q == "" {
-			return nil, errors.New("уточни название и скажи на ютубе")
+			return nil, errors.New("уточни название для поиска без адреса или второй команды")
 		}
-		if !sound.Simulated(request) {
-			if err := localStreams.start(request, nil, q); err != nil {
-				return nil, err
-			}
+		if sound.Simulated(request) {
+			return q, nil
+		}
+		if err := localStreams.start(request, nil, q); err != nil {
+			return nil, err
 		}
 		return "opened", nil
 	})

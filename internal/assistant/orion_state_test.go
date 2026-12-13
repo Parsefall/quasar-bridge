@@ -165,3 +165,22 @@ func TestOrionShortcutCancelDuringPause(t *testing.T) {
 		t.Fatal("open stream misreported as audible", answer)
 	}
 }
+
+func TestOrionClosePausedVideo(t *testing.T) {
+	if transportAction("Алиса, закрой ютуб") != "close_youtube" || !requestedControl("всё я досмотрел можешь закрывать", "close_youtube") || requestedControl("не закрывай ютуб", "close_youtube") || requestedControl("на паузу", "close_youtube") {
+		t.Fatal("close intent")
+	}
+	for _, action := range []string{"stop", "close_youtube"} {
+		called := ""
+		m := mediaStreams{closePaused: func(video string) error { called = video; return nil }, paused: &bookmark{state: playerlink.State{Video: "A9b_12-c3De", Status: "playing", Position: 100, Duration: 300}}}
+		_, ok := m.control(t.Context(), action, nil)
+		if !ok || called != "A9b_12-c3De" || m.paused != nil {
+			t.Fatal(action, called)
+		}
+		m.paused = &bookmark{station: &radioCatalog[0]}
+		m.control(t.Context(), "close_youtube", nil)
+		if m.paused == nil {
+			t.Fatal("closed radio")
+		}
+	}
+}
