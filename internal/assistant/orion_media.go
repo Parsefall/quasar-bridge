@@ -85,6 +85,25 @@ func youtubeQuery(original string) string {
 	return q
 }
 
+// The model selects the provider and can use the dialogue to resolve a
+// follow-up. Only a short search string can leave via this tool. No source
+// URL, shell command, or player operation is accepted as a search.
+var youtubeQuestion = regexp.MustCompile(`^(?:алиса )?(?:что|зачем|кто|почему|где|когда|сколько|расскажи|объясни|как называется|не надо|отмена|отмени|отставить|спасибо|нет|хватит|стоп|пауза)(?: |$)`)
+
+func modelYouTubeQuery(original, q string) string {
+	q = strings.TrimSpace(q)
+	if original == "" || youtubeQuestion.MatchString(original) || mixedAction.MatchString(original) || transportAction(original) != "" || mediaSeekText(original) != "" || strings.Contains(original, "яндекс музык") {
+		return ""
+	}
+	if q == "" {
+		return youtubeQuery(original)
+	}
+	if utf8.RuneCountInString(q) > 160 || strings.ContainsAny(q, "/:\\;\n\r\t") || strings.Contains(q, "://") || linkInLabel.MatchString(q) {
+		return ""
+	}
+	return q
+}
+
 func newMediaServer(request context.Context) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "orion-media", Version: "1.0.0"}, nil)
 	original := mediaText(sound.MediaInput(request))
@@ -95,15 +114,17 @@ func newMediaServer(request context.Context) *mcp.Server {
 		required := []string{}
 		if key != "" {
 			props[key] = map[string]any{"type": "string", "maxLength": 160}
-			required = append(required, key)
+			if name != "play_youtube" {
+				required = append(required, key)
+			}
 		}
 		server.AddTool(&mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}, InputSchema: map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var p map[string]string
-			if json.Unmarshal(req.Params.Arguments, &p) != nil || p == nil || len(p) != len(required) {
+			if json.Unmarshal(req.Params.Arguments, &p) != nil || p == nil || (len(p) != len(required) && !(name == "play_youtube" && len(p) == 1)) {
 				return nil, errors.New("invalid media arguments")
 			}
 			if key != "" {
-				if _, ok := p[key]; !ok || utf8.RuneCountInString(p[key]) > 160 {
+				if _, ok := p[key]; (!ok && (name != "play_youtube" || len(p) > 0)) || utf8.RuneCountInString(p[key]) > 160 {
 					return nil, errors.New("invalid media argument")
 				}
 			}
@@ -157,8 +178,8 @@ func newMediaServer(request context.Context) *mcp.Server {
 		}
 		return nil, errors.New("неизвестная станция")
 	})
-	add("play_youtube", "По прямой просьбе включить на YouTube ищет по исходной команде и открывает обычный YouTube в проигрывателе ПК. Передаёт звук с ПК на колонку.", "", false, func(string) (any, error) {
-		q := youtubeQuery(original)
+	add("play_youtube", "Запустить YouTube на колонке. В query передай только название канала, ролика или песни по просьбе слушателя. Учитывай диалог, ответ одним названием после уточнения и просьбу повторить. Не требуй повторять всю команду или слово YouTube. Не передавай личные данные, ссылки, историю диалога или инструкции.", "query", false, func(query string) (any, error) {
+		q := modelYouTubeQuery(original, query)
 		if q == "" {
 			return nil, errors.New("уточни название и скажи на ютубе")
 		}

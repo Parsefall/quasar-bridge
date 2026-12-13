@@ -129,3 +129,30 @@ func TestOrionMediaTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestOrionYouTubeFollowup(t *testing.T) {
+	cfg := mediaConfig()
+	cfg.AllowedTools = []string{"play_youtube"}
+	tools := &Tools{Config: Config{MCPServers: []MCPServerConfig{cfg}}}
+	for _, tc := range []struct {
+		text, args string
+		ok         bool
+	}{
+		{"включи кубок мц", `{"query":"Кубок МЦ"}`, true},
+		{"яникс против обладает", `{"query":"Кубок МЦ Яникс против Обладает"}`, true},
+		{"включи на ютубе ролик кубок мц", "{}", true},
+		{"не включай видео", `{"query":"test"}`, false},
+		{"что за трек", `{"query":"test"}`, false},
+		{"запусти ролик", `{"query":"https://example.com"}`, false},
+		{"включи на ютубе кубок мц", `{"url":"bad"}`, false},
+		{"", `{"query":"test"}`, false},
+	} {
+		ctx := sound.WithMediaInput(sound.SimulateMedia(t.Context()), tc.text)
+		set, close := tools.ForRequest(ctx)
+		_, err := set.Call(ctx, mcpAlias("media", "play_youtube"), tc.args)
+		close()
+		if (err == nil) != tc.ok {
+			t.Fatal(tc.text, err)
+		}
+	}
+}
