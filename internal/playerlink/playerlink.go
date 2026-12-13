@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -20,7 +21,27 @@ import (
 const socket = "/data/opt/quasar-bridge/youtube.sock"
 
 type Request struct {
-	Query string `json:"query"`
+	Query    string   `json:"query,omitempty"`
+	Video    string   `json:"video,omitempty"`
+	Position *float64 `json:"position,omitempty"`
+}
+
+var videoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
+
+func (r Request) valid() bool {
+	if r.Video == "" {
+		return r.Position == nil && valid(r.Query)
+	}
+	return r.Query == "" && videoID.MatchString(r.Video) && r.Position != nil && *r.Position >= 0 && *r.Position < 604800
+}
+func (s State) CanResume() bool {
+	return (s.Status == "playing" || s.Status == "buffering") && s.Position < s.Duration && (Request{Video: s.Video, Position: &s.Position}).valid()
+}
+func Resume(ctx context.Context, state State) (net.Conn, error) {
+	if !state.CanResume() {
+		return nil, errors.New("нет позиции для продолжения")
+	}
+	return openRequest(ctx, socket, Request{Video: state.Video, Position: &state.Position})
 }
 
 func valid(q string) bool {
@@ -29,7 +50,10 @@ func valid(q string) bool {
 
 func Play(ctx context.Context, query string) (net.Conn, error) { return play(ctx, socket, query) }
 func play(ctx context.Context, path, query string) (net.Conn, error) {
-	if !valid(query) {
+	return openRequest(ctx, path, Request{Query: query})
+}
+func openRequest(ctx context.Context, path string, req Request) (net.Conn, error) {
+	if !req.valid() {
 		return nil, errors.New("назови композицию для поиска на YouTube")
 	}
 	d := net.Dialer{Timeout: time.Second}
@@ -41,7 +65,7 @@ func play(ctx context.Context, path, query string) (net.Conn, error) {
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	_ = c.SetDeadline(time.Now().Add(12 * time.Second))
-	b, err := json.Marshal(Request{Query: query})
+	b, err := json.Marshal(req)
 	if err != nil {
 		c.Close()
 		return nil, err
@@ -102,7 +126,7 @@ func serve(c net.Conn, input <-chan string, out io.Writer) error {
 	_ = c.SetDeadline(time.Now().Add(12 * time.Second))
 	b, err := bufio.NewReader(io.LimitReader(c, 2048)).ReadBytes('\n')
 	var req Request
-	if err != nil || json.Unmarshal(b, &req, json.RejectUnknownMembers(true)) != nil || !valid(req.Query) {
+	if err != nil || json.Unmarshal(b, &req, json.RejectUnknownMembers(true)) != nil || !req.valid() {
 		return nil
 	}
 	b, _ = json.Marshal(req)
@@ -172,8 +196,8 @@ func stream(c net.Conn, input <-chan string, out io.Writer, controlPath string) 
 				return nil
 			}
 			if raw, ok := strings.CutPrefix(msg, "result "); ok {
-				var status result
-				if wait != nil && len(raw) < 512 && json.Unmarshal([]byte(raw), &status) == nil && status.ID == wait.cmd.ID {
+				var status State
+				if wait != nil && len(raw) < 8192 && json.Unmarshal([]byte(raw), &status) == nil && status.ID == wait.cmd.ID {
 					_, _ = fmt.Fprintln(wait.c, raw)
 					wait.c.Close()
 					wait = nil

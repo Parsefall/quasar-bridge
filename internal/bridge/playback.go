@@ -22,5 +22,17 @@ func nativePlaybackState(req *request.TAliceRequestProto) sound.PlaybackState {
 		}
 	}
 	p := state.GetAudioPlayer()
-	return sound.PlaybackState{Present: true, OffsetKnown: p != nil && p.OffsetMs != nil, StreamID: p.GetCurrentlyPlaying().GetStreamId(), OffsetMS: max(0, int64(p.GetOffsetMs())), PlayerState: p.GetPlayerState().String()}
+	info := sound.DeviceInfo{
+		Volume: state.SoundLevel, VolumeMax: state.SoundMaxLevel, SoundMuted: state.SoundMuted, MicMuted: state.MicsMuted, DND: state.DNDEnabled,
+	}
+	if bt := state.GetBluetooth(); bt != nil {
+		info.BluetoothConnections = new(len(bt.GetCurrentConnections()))
+	}
+	if timers := state.GetTimers(); timers != nil {
+		info.ActiveTimers = new(len(timers.GetActiveTimers()))
+	}
+	if alarm := state.GetAlarmState(); alarm != nil {
+		info.AlarmRinging = alarm.CurrentlyPlaying
+	}
+	return sound.PlaybackState{Present: true, Device: info, Title: p.GetCurrentlyPlaying().GetTitle(), Subtitle: p.GetCurrentlyPlaying().GetSubTitle(), DurationMS: int64(p.GetDurationMs()), OffsetKnown: p != nil && p.OffsetMs != nil, StreamID: p.GetCurrentlyPlaying().GetStreamId(), OffsetMS: max(0, int64(p.GetOffsetMs())), PlayerState: p.GetPlayerState().String()}
 }

@@ -28,3 +28,12 @@ func MediaInput(ctx context.Context) string {
 }
 
 var ErrYandexMusic = errors.New("continue the original speaker music request")
+
+// Firmware shortcuts can be executed and acknowledged locally before the
+// speaker cancels its TextInput. This marker grants no voice or MCP access.
+type shortcutKey struct{}
+
+func WithShortcut(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shortcutKey{}, true)
+}
+func Shortcut(ctx context.Context) bool { v, _ := ctx.Value(shortcutKey{}).(bool); return v }

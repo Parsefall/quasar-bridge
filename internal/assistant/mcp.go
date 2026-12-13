@@ -48,12 +48,27 @@ type mcpCachedCall struct {
 	err    error
 }
 type mcpRequestTools struct {
+	stationRequest bool
 	*Tools
 	connections []*mcpConnection
 	definitions []llm.Tool
 	tools       map[string]mcpTool
 	mu          sync.Mutex
 	calls       map[string]mcpCachedCall
+}
+
+// Pass fresh state as untrusted tool output with each physical request.
+// Diagnostics, text clients and external tools cannot opt into this feed.
+func (t *mcpRequestTools) InitialCallsForConversation(messages []llm.Message) []llm.FunctionCall {
+	planned := t.Tools.InitialCallsForConversation(messages)
+	if t.stationRequest && len(planned) < 2 {
+		for name, tool := range t.tools {
+			if tool.connection.config.transport() == "orion_media" && tool.function.original == "get_station_state" {
+				return append(planned, llm.FunctionCall{Name: name, Arguments: "{}"})
+			}
+		}
+	}
+	return planned
 }
 
 var mcpAliasChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
@@ -71,7 +86,7 @@ func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
 	if len(t.Config.MCPServers) == 0 {
 		return t, func() {}
 	}
-	r := &mcpRequestTools{Tools: t, tools: map[string]mcpTool{}, calls: map[string]mcpCachedCall{}, definitions: t.Definitions()}
+	r := &mcpRequestTools{stationRequest: sound.HasPlayer(ctx) && sound.MediaInput(ctx) != "" && !sound.Simulated(ctx), Tools: t, tools: map[string]mcpTool{}, calls: map[string]mcpCachedCall{}, definitions: t.Definitions()}
 	r.connections = make([]*mcpConnection, len(t.Config.MCPServers))
 	var wg sync.WaitGroup
 	for i, cfg := range t.Config.MCPServers {
@@ -292,6 +307,16 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 	}
 	if err == nil && tool.connection.config.transport() == "orion_media" {
 		switch tool.function.original {
+		case "control_playback":
+			var answer string
+			if len(result.Content) != 1 {
+				return nil, errors.New("invalid player response")
+			}
+			content, ok := result.Content[0].(*mcp.TextContent)
+			if !ok || json.Unmarshal([]byte(content.Text), &answer) != nil || answer == "" {
+				return nil, errors.New("invalid player response")
+			}
+			value = mediaAction{answer: answer}
 		case "play_yandex_music":
 			if !sound.Simulated(ctx) {
 				StopMedia()

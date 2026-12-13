@@ -28,7 +28,6 @@ import (
 	"quasarbridge/internal/home"
 	"quasarbridge/internal/journal"
 	"quasarbridge/internal/llm"
-	"quasarbridge/internal/playback"
 	"quasarbridge/internal/playerlink"
 	"quasarbridge/internal/update"
 	"quasarbridge/internal/wire"
@@ -382,13 +381,8 @@ func main() {
 
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
+			n.MediaCommand = assistant.MediaCommand
 			n.VoiceCommand = func(ctx context.Context, text string) (string, bool) {
-				if answer, ok := assistant.SeekMedia(ctx, text); ok {
-					return answer, true
-				}
-				if playback.Command(text) == "stop" || strings.EqualFold(strings.Trim(text, " ,.!?"), "останови радио") {
-					assistant.StopMedia()
-				}
 				answer, handled := live.handle(ctx, text)
 				if handled && voiceAction(text) == "start" {
 					assistant.StopMedia()

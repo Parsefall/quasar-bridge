@@ -20,7 +20,9 @@ import (
 // One unguessable short-lived ticket per speaker. Only the firmware player
 // on this same device can consume the stream. URLs never come from the model.
 type streamTicket struct {
+	started time.Time
 	path    string
+	track   string
 	station *station
 	pc      net.Conn
 	active  bool
@@ -28,8 +30,11 @@ type streamTicket struct {
 	cancel  context.CancelFunc
 }
 type mediaStreams struct {
-	mu      sync.Mutex
-	current *streamTicket
+	pauseMu    sync.Mutex
+	mu         sync.Mutex
+	current    *streamTicket
+	paused     *bookmark
+	generation uint64
 }
 
 var localStreams mediaStreams
@@ -50,6 +55,8 @@ func RegisterMedia(mux *http.ServeMux, servers []MCPServerConfig) {
 func StopMedia() {
 	localStreams.mu.Lock()
 	defer localStreams.mu.Unlock()
+	localStreams.generation++
+	localStreams.paused = nil
 	localStreams.closeLocked()
 }
 func (m *mediaStreams) closeLocked() {
@@ -76,6 +83,9 @@ func (m *mediaStreams) retire(t *streamTicket) {
 	}
 }
 func (m *mediaStreams) start(ctx context.Context, s *station, q string) error {
+	return m.open(ctx, s, q, nil)
+}
+func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bookmark) error {
 	if !sound.HasPlayer(ctx) || ctx.Err() != nil {
 		return errors.New("требуется активный запрос с колонки")
 	}
@@ -92,20 +102,40 @@ func (m *mediaStreams) start(ctx context.Context, s *station, q string) error {
 		return sound.Play(ctx, r)
 	}
 	t := &streamTicket{station: s, path: streamPrefix + rand.Text() + ".mp3"}
-	if s == nil {
-		m.mu.Lock()
-		if m.current != nil && m.current.pc != nil {
-			m.closeLocked()
-		}
+	m.mu.Lock()
+	if saved != nil && (m.paused != saved || m.current != nil) {
 		m.mu.Unlock()
-		c, err := playerlink.Play(ctx, q)
+		return errors.New("уже сменился источник")
+	}
+	m.generation++
+	generation := m.generation
+	if s == nil && m.current != nil && m.current.pc != nil {
+		m.closeLocked()
+	}
+	m.mu.Unlock()
+	if s == nil {
+		var err error
+		if saved != nil {
+			t.pc, err = playerlink.Resume(ctx, saved.state)
+		} else {
+			t.pc, err = playerlink.Play(ctx, q)
+		}
 		if err != nil {
 			return err
 		}
-		t.pc = c
 	}
 	m.mu.Lock()
+	if generation != m.generation || ctx.Err() != nil {
+		m.mu.Unlock()
+		if t.pc != nil {
+			t.pc.Close()
+		}
+		return errors.New("запрос отменён")
+	}
 	m.closeLocked()
+	if saved == nil {
+		m.paused = nil
+	}
 	m.current = t
 	t.timer = time.AfterFunc(11*time.Second, func() {
 		m.mu.Lock()
@@ -145,6 +175,8 @@ func (m *mediaStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.active = true
+	t.started = time.Now()
+	m.paused = nil
 	t.timer.Stop()
 	ctx, cancel := context.WithCancel(r.Context())
 	t.cancel = cancel
@@ -165,6 +197,7 @@ func (m *mediaStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid source", 502)
 			return
 		}
+		req.Header.Set("Icy-MetaData", "1")
 		client := http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 7 * time.Second, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		res, err := client.Do(req)
 		if err != nil {
@@ -179,6 +212,18 @@ func (m *mediaStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		src = res.Body
+		if header := res.Header.Get("Icy-Metaint"); header != "" && header != "0" {
+			reader, err := newRadioReader(res.Body, header, func(track string) {
+				m.mu.Lock()
+				t.track = track
+				m.mu.Unlock()
+			})
+			if err != nil {
+				http.Error(w, "invalid metadata", 502)
+				return
+			}
+			src = reader
+		}
 	}
 	slog.Info("orion_stream_started", "desktop", t.pc != nil)
 	w.WriteHeader(200)
@@ -203,7 +248,7 @@ func mediaSeekText(raw string) string {
 }
 
 // Only the final voice recognition of this speaker can operate its active
-// stream. No control request or chapter name is submitted to the model.
+// stream. Seek instructions are parsed locally.
 func SeekMedia(ctx context.Context, raw string) (string, bool) {
 	text := mediaSeekText(raw)
 	if text == "" {
@@ -216,6 +261,9 @@ func SeekMedia(ctx context.Context, raw string) (string, bool) {
 	if !active {
 		return "", false
 	}
+	return doSeek(ctx, text)
+}
+func doSeek(ctx context.Context, text string) (string, bool) {
 	switch playerlink.Seek(ctx, text) {
 	case "moved":
 		return "Готово.", true

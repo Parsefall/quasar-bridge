@@ -99,3 +99,39 @@ func TestOrionControlDuringStream(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestOrionResumeProtocol(t *testing.T) {
+	id := "A9b_12-c3De"
+	for _, r := range []Request{
+		{Query: "search", Video: id, Position: new(1.0)},
+		{Video: "https://bad", Position: new(1.0)},
+		{Video: id, Position: new(-0.2)},
+		{Video: id, Position: new(604800.0)},
+		{Video: id},
+		{Query: "search", Position: new(3.0)},
+	} {
+		if r.valid() {
+			t.Fatal("invalid resume accepted", r)
+		}
+	}
+	for _, pos := range []float64{0, 31.25, 20000} {
+		req := Request{Video: id, Position: &pos}
+		raw, err := json.Marshal(req)
+		var r Request
+		if err != nil || json.Unmarshal(raw, &r) != nil || !r.valid() || r.Query != "" || *r.Position != pos || r.Video != id {
+			t.Fatal("bookmark lost", string(raw), err)
+		}
+	}
+	s := State{Status: "playing", Video: id, Position: 20, Duration: 20}
+	if s.CanResume() {
+		t.Fatal("cannot resume past end")
+	}
+	s.Position = 10
+	if !s.CanResume() {
+		t.Fatal("valid bookmark rejected")
+	}
+	s.Status = "offline"
+	if s.CanResume() {
+		t.Fatal("stale bookmark")
+	}
+}

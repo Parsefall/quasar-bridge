@@ -101,6 +101,9 @@ type Native struct {
 	blocked         map[uint32]*nativeRequest
 	wg              sync.WaitGroup
 	OnRoute         func(id, route string)
+	// MediaCommand controls an existing stream. The firmware sends some
+	// wake-word-free shortcuts as TextInput with its own device state.
+	MediaCommand func(context.Context, string) (string, bool)
 	// VoiceCommand runs only on a successful, final VoiceInput recognition.
 	VoiceCommand     func(context.Context, string) (string, bool)
 	GateText         bool
@@ -602,13 +605,24 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		}
 		result := Resolution{Route: "yandex"}
 		var err error
-		if voiceFinal && n.VoiceCommand != nil && p.ctx.Err() == nil {
+		shortcut := p.isText && !p.gated && sound.CurrentPlayback(p.ctx).Present
+		if (voiceFinal && p.ctx.Err() == nil || shortcut) && n.MediaCommand != nil {
+			mediaCtx := p.ctx
+			if shortcut {
+				mediaCtx = sound.WithShortcut(mediaCtx)
+			}
+			if answer, handled := n.MediaCommand(mediaCtx, text); handled {
+				reply.SuppressListening(p.ctx)
+				result = Resolution{Route: "playback", Answer: answer}
+			}
+		}
+		if result.Route == "yandex" && voiceFinal && n.VoiceCommand != nil && p.ctx.Err() == nil {
 			if answer, handled := n.VoiceCommand(p.ctx, text); handled {
 				reply.SuppressListening(p.ctx)
 				result = Resolution{Route: "live", Answer: answer}
 			}
 		}
-		if result.Route != "live" && n.resolver != nil && strings.TrimSpace(text) != "" {
+		if result.Route == "yandex" && n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
 				n.mu.Lock()

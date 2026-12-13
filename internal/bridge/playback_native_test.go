@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"quasarbridge/internal/sound"
+	"quasarbridge/internal/wire"
 )
 
 type musicLogWriter chan string
@@ -130,5 +131,45 @@ func TestPlaybackDirectivePreservesIdentityAndOffset(t *testing.T) {
 	stream := p["stream"].(map[string]any)
 	if stream["id"] != "test-stream" || stream["offset_ms"] != float64(12000) || p["set_pause"] != false || p["metadata"].(map[string]any)["title"] != "Song" {
 		t.Fatalf("payload=%v", p)
+	}
+}
+
+func TestOrionFirmwareShortcuts(t *testing.T) {
+	for _, phrase := range []string{"пауза", "продолжи"} {
+		t.Run(phrase, func(t *testing.T) {
+			n, up, down := soundSession(t, resolverFunc(func(context.Context, string) (Resolution, error) {
+				t.Error("firmware transport shortcut reached generic resolver")
+				return Resolution{Route: "yandex"}, nil
+			}))
+			n.VoiceCommand = func(context.Context, string) (string, bool) { t.Error("TextInput reached Live"); return "", false }
+			n.MediaCommand = func(ctx context.Context, text string) (string, bool) {
+				if !sound.Shortcut(ctx) || sound.MediaInput(ctx) != "" || sound.CurrentPlayback(ctx).StreamID != "existing" || text != phrase {
+					t.Error("bad shortcut scope")
+				}
+				req := sound.Request{Command: "stop"}
+				if text == "продолжи" {
+					req = sound.Request{URL: "http://127.0.0.1:8443/orion-media/bookmark.mp3", StreamID: "restored"}
+				}
+				if err := sound.Play(ctx, req); err != nil {
+					t.Error(err)
+				}
+				return "Готово.", true
+			}
+			f := wire.Decode(soundInput("shortcut"), wire.ClientToServer)
+			req := f.Client.GetEvent().GetTextInput().GetRequest()
+			req.Event.Text = new(phrase)
+			req.DeviceStateType = &request.TAliceRequestProto_TRequest_DeviceState{DeviceState: &device.TDeviceState{AudioPlayer: &device.TDeviceState_TAudioPlayer{CurrentlyPlaying: &device.TDeviceState_TAudioPlayer_TCurrentlyPlaying{StreamId: new("existing")}}}}
+			if err := n.Client(t.Context(), websocket.MessageBinary, aa(f.Client)); err != nil {
+				t.Fatal(err)
+			}
+			dirs := finalSoundDirectives(t, down)
+			want := "audio_stop"
+			if phrase == "продолжи" {
+				want = "audio_play"
+			}
+			if len(up) != 0 || len(dirs) != 1 || dirs[0].GetName() != want {
+				t.Fatal(len(up), dirs)
+			}
+		})
 	}
 }

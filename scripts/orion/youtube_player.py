@@ -58,15 +58,22 @@ class Desktop:
         with self.writes:
             print(line, file=self.pipe, flush=True)
 
-    def open(self, query):
+    def open(self, query=None, *, video=None, position=None):
+        if video is not None:
+            if (query is not None or not isinstance(video,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{11}",video)
+                    or type(position) not in (int,float) or not 0 <= position < 604800):
+                raise ValueError("Invalid playback bookmark")
         self.stop()
         check_profile(self.root)
         begin = time.monotonic()
         self.browser = Firefox(self.root, self.probe)
         with ThreadPoolExecutor(max_workers=1) as pool:
-            search = None if self.probe else pool.submit(find_video, query)
+            search = None if self.probe or video else pool.submit(find_video, query)
             self.browser.warm()
-            self.browser.visit("" if self.probe else search.result())
+            if video:
+                self.browser.visit("https://www.youtube.com/watch?v="+video,position)
+            else:
+                self.browser.visit("" if self.probe else search.result())
         check_profile(self.root)
         self.stopped.clear()
         self.ready.clear()
@@ -170,9 +177,13 @@ def run(args):
                     if isinstance(obj, dict) and list(obj) == ["query"]:
                         desktop.open(obj["query"])
                         desktop.send("opened")
+                    elif isinstance(obj,dict) and set(obj)=={"video","position"}:
+                        desktop.open(video=obj["video"],position=obj["position"])
+                        desktop.send("opened")
                     elif isinstance(obj,dict) and set(obj)=={"seek","id"}:
                         def response(status,request_id=obj["id"]):
-                            desktop.send("result "+json.dumps({"id":request_id,"status":status}))
+                            body=status if isinstance(status,dict) else {"status":status}
+                            desktop.send("result "+json.dumps({**body,"id":request_id},ensure_ascii=False))
                         if desktop.browser and desktop.worker:
                             desktop.browser.seek(obj["seek"],response)
                         else:

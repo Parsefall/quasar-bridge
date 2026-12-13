@@ -17,12 +17,28 @@ type Request struct {
 	OffsetMS int64  `json:"offset_ms,omitzero"`
 }
 
+// Only explicit fields from the current speaker request. Never pass the
+// raw device state, identities, or timer contents to a model.
+type DeviceInfo struct {
+	Volume               *uint32 `json:"volume,omitempty"`
+	VolumeMax            *uint32 `json:"volume_max,omitempty"`
+	SoundMuted           *bool   `json:"sound_muted,omitempty"`
+	MicMuted             *bool   `json:"mic_muted,omitempty"`
+	DND                  *bool   `json:"do_not_disturb,omitempty"`
+	BluetoothConnections *int    `json:"bluetooth_connections,omitempty"`
+	ActiveTimers         *int    `json:"active_timers,omitempty"`
+	AlarmRinging         *bool   `json:"alarm_ringing,omitempty"`
+}
+
 type PlaybackState struct {
-	Present     bool
-	OffsetKnown bool
-	StreamID    string
-	OffsetMS    int64
-	PlayerState string
+	Device          DeviceInfo
+	Title, Subtitle string
+	DurationMS      int64
+	Present         bool
+	OffsetKnown     bool
+	StreamID        string
+	OffsetMS        int64
+	PlayerState     string
 }
 type playbackKey struct{}
 

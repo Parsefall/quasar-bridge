@@ -20,9 +20,15 @@ type control struct {
 	ID   string `json:"id"`
 	Seek string `json:"seek"`
 }
-type result struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
+type State struct {
+	ID       string  `json:"id"`
+	Status   string  `json:"status"`
+	Video    string  `json:"video,omitempty"`
+	Title    string  `json:"title,omitempty"`
+	Channel  string  `json:"channel,omitempty"`
+	Chapter  string  `json:"chapter,omitempty"`
+	Position float64 `json:"position,omitzero"`
+	Duration float64 `json:"duration,omitzero"`
 }
 type pending struct {
 	c   net.Conn
@@ -80,10 +86,18 @@ func Seek(ctx context.Context, text string) string {
 	return requestSeek(ctx, socket+".control", text)
 }
 func requestSeek(ctx context.Context, path, text string) string {
+	return requestControl(ctx, path, text).Status
+}
+
+func Current(ctx context.Context) State {
+	return requestControl(ctx, socket+".control", "@state")
+}
+
+func requestControl(ctx context.Context, path, text string) State {
 	dial := net.Dialer{Timeout: 300 * time.Millisecond}
 	c, err := dial.DialContext(ctx, "unix", path)
 	if err != nil {
-		return "offline"
+		return State{Status: "offline"}
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
@@ -91,16 +105,16 @@ func requestSeek(ctx context.Context, path, text string) string {
 	_ = c.SetDeadline(time.Now().Add(2200 * time.Millisecond))
 	cmd := control{ID: fmt.Sprint(time.Now().UnixNano()), Seek: text}
 	if !validControl(cmd) {
-		return "invalid"
+		return State{Status: "invalid"}
 	}
 	b, _ := json.Marshal(cmd)
 	if _, err := c.Write(append(b, '\n')); err != nil {
-		return "offline"
+		return State{Status: "offline"}
 	}
-	b, err = bufio.NewReader(io.LimitReader(c, 512)).ReadBytes('\n')
-	var r result
+	b, err = bufio.NewReader(io.LimitReader(c, 8192)).ReadBytes('\n')
+	var r State
 	if err != nil || json.Unmarshal(b, &r) != nil || r.ID != cmd.ID {
-		return "timeout"
+		return State{Status: "timeout"}
 	}
-	return r.Status
+	return r
 }

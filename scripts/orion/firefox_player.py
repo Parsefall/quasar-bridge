@@ -21,6 +21,17 @@ const el = document.querySelector(probe ? 'audio' : 'video.html5-main-video');
 if (!el || el.readyState < 1) return null;
 if (el.mediaKeys) return {error:true};
 el.muted = true;
+const video = probe ? "" : new URL(location.href).searchParams.get("v");
+if (!probe && video !== arguments[2]) return {error:true};
+if (arguments[3] !== null && !window.orionPipe) {
+  // Restore before capture so no audio from the beginning enters the pipe.
+  if (!Number.isFinite(el.duration) || el.duration <= arguments[3]) return null;
+  if (el.seeking) return null;
+  if (Math.abs(el.currentTime-arguments[3])>0.75) {
+    el.currentTime=arguments[3];
+    return null;
+  }
+}
 if (!window.orionPipe || window.orionPipe.el !== el) {
   const captured = el.captureStream ? el.captureStream() : el.mozCaptureStream();
   const tracks = captured.getAudioTracks();
@@ -75,7 +86,10 @@ if (!probe && arguments[1]) {
    if (button && button.textContent.trim()) {p.asked=true;button.click();}
  }
 }
-return {chapters:chapters.slice(0,160),seconds:el.currentTime,length:el.duration,data:p.queue.splice(0,8),done:p.done,error:p.error,muted:el.muted,
+const title = document.querySelector('ytd-watch-metadata h1')?.textContent?.trim() ||
+              document.title.replace(/ - YouTube$/, "").trim();
+const channel = document.querySelector('ytd-watch-metadata #owner #channel-name a')?.textContent?.trim();
+return {title:title.slice(0,160),channel:(channel||"").slice(0,80),video,chapters:chapters.slice(0,160),seconds:el.currentTime,length:el.duration,data:p.queue.splice(0,8),done:p.done,error:p.error,muted:el.muted,
         active:!el.paused && el.currentTime>0 && !p.track.muted};
 """
 
@@ -110,6 +124,8 @@ class Firefox:
         self.lines=[]
         self.manual_until=0
         self.autoskips=0
+        self.video=""
+        self.resume_at=None
 
     def request(self, method, path, body=None, timeout=3):
         data = json.dumps(body).encode() if body is not None else None
@@ -160,12 +176,14 @@ class Firefox:
         if not info["capabilities"].get("moz:headless"):
             raise RuntimeError("Refusing non-headless session")
 
-    def visit(self, url):
+    def visit(self, url, resume_at=None):
         if self.probe:
             url = (self.root / "test-player.html").as_uri()
         elif not re.fullmatch(r"https://www\.youtube\.com/watch\?v=[a-zA-Z0-9_-]{11}",url):
             raise ValueError("Invalid media URL")
         if not self.probe:
+            self.video=url[-11:]
+            self.resume_at=resume_at
             def lookup():
                 self.segments=sponsor_data(url)
             threading.Thread(target=lookup,daemon=True).start()
@@ -207,6 +225,13 @@ class Firefox:
             if time.monotonic()>=self.manual_until:
                 target=self.timeline.after_skips(current)
         else:
+            if text=="@state":
+                chapter=next((m.title for m in reversed(self.timeline.marks) if m.start<=current),"")
+                callback({"status":"playing" if value.get("active") else "buffering",
+                          "video":self.video,"title":value.get("title","")[:160],
+                          "channel":value.get("channel","")[:80],"chapter":chapter[:120],
+                          "position":round(current,3),"duration":round(length,3)})
+                return
             status,target=self.timeline.choose(text,current)
             if status!="moved":
                 callback(status)
@@ -225,12 +250,15 @@ class Firefox:
         deadline = time.monotonic() + 22
         while not stop.is_set() and time.monotonic() < deadline:
             poll=time.monotonic()>=poll_at
-            value = self.request("POST",self.session+"/execute/sync",{"script":PULL,"args":[self.probe,poll]})
+            value = self.request("POST",self.session+"/execute/sync",{"script":PULL,"args":[self.probe,poll,self.video,self.resume_at]})
             if value:
                 if value.get("error") or not value.get("muted"):
                     raise RuntimeError("No accessible muted player")
                 if poll:
                     poll_at=time.monotonic()+(15 if len(self.lines)>1 else 1.4)
+                if self.resume_at is not None:
+                    self.resume_at=None
+                    self.manual_until=time.monotonic()+3
                 self.navigate(value)
                 if value.get("active"):
                     deadline = time.monotonic() + 15
