@@ -619,7 +619,20 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				if decision.Route != "yandex" && n.ProgressAfter > 0 {
 					stop = n.progress(p)
 				}
-				result, err = routed.ResolveDecision(p.ctx, text, decision)
+				resolveCtx := p.ctx
+				if voiceFinal && p.gated && n.ProgressAfter == 0 && decision.Route == "llm" {
+					// A progress stream cancels the gated cloud request, so a
+					// music handoff is possible only without progress speech.
+					resolveCtx = sound.WithMediaInput(resolveCtx, text)
+				}
+				result, err = routed.ResolveDecision(resolveCtx, text, decision)
+				if result.Route == "yandex_music" {
+					if err == nil && sound.MediaInput(resolveCtx) != "" {
+						result.Route = "yandex"
+					} else {
+						result = Resolution{Route: "llm", Answer: "Не удалось передать запрос в Яндекс Музыку."}
+					}
+				}
 				stop()
 			} else {
 				result, err = n.resolver.Resolve(p.ctx, text)

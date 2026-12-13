@@ -11,6 +11,7 @@ import (
 	"uuid"
 
 	"quasarbridge/internal/llm"
+	"quasarbridge/internal/sound"
 	"quasarbridge/internal/update"
 )
 
@@ -109,7 +110,7 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 		for _, function := range planned {
 			call := llm.ToolCall{ID: "context-" + uuid.NewV4().String(), Type: "function", Function: function}
 			seen[call.ID] = true
-			result, err := a.execute(ctx, call, historyRead, "context")
+			result, _, err := a.execute(ctx, call, historyRead, "context")
 			if err != nil {
 				return "", err
 			}
@@ -166,7 +167,15 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			result, err := a.execute(ctx, call, historyRead, "model")
+			result, action, err := a.execute(ctx, call, historyRead, "model")
+			if action != nil {
+				// The speaker owns this action now. A second generation could
+				// queue other actions or announce unconfirmed playback.
+				if action.yandex {
+					return "", sound.ErrYandexMusic
+				}
+				return action.answer, nil
+			}
 			if err != nil {
 				return "", err
 			}
@@ -177,9 +186,9 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 	return "", errors.New("assistant tool round budget exceeded")
 }
 
-func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *bool, phase string) (llm.Message, error) {
+func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *bool, phase string) (llm.Message, *mediaAction, error) {
 	if err := ctx.Err(); err != nil {
-		return llm.Message{}, err
+		return llm.Message{}, nil, err
 	}
 	start := time.Now()
 	var result any
@@ -189,6 +198,10 @@ func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *boo
 	} else {
 		result, err = a.Tools.Call(ctx, call.Function.Name, call.Function.Arguments)
 	}
+	if action, ok := result.(mediaAction); ok && err == nil {
+		slog.Info("assistant_tool", "tool", call.Function.Name, "phase", phase, "ok", true, "elapsed_ms", time.Since(start).Milliseconds())
+		return llm.Message{}, &action, nil
+	}
 	if call.Function.Name == "search_history" && err == nil {
 		*historyRead = true
 	}
@@ -197,7 +210,7 @@ func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *boo
 	}
 	raw, encodeErr := json.Marshal(result)
 	if encodeErr != nil {
-		return llm.Message{}, errors.New("cannot encode tool result")
+		return llm.Message{}, nil, errors.New("cannot encode tool result")
 	}
 	name := "unknown"
 	for _, def := range a.Tools.Definitions() {
@@ -206,7 +219,7 @@ func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *boo
 		}
 	}
 	slog.Info("assistant_tool", "tool", name, "phase", phase, "ok", err == nil, "elapsed_ms", time.Since(start).Milliseconds())
-	return llm.Message{Role: "tool", ToolCallID: call.ID, Content: string(raw)}, nil
+	return llm.Message{Role: "tool", ToolCallID: call.ID, Content: string(raw)}, nil, nil
 }
 
 func (a *Agent) allowedAfterHistory(name string) bool {

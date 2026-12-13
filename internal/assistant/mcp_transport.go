@@ -51,7 +51,14 @@ type mcpBody struct {
 func openMCPSession(ctx context.Context, c MCPServerConfig) (*mcp.ClientSession, context.CancelFunc, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	var transport mcp.Transport
-	if c.transport() == "stdio" {
+	if c.transport() == "orion_media" {
+		a, b := mcp.NewInMemoryTransports()
+		if _, err := newMediaServer(ctx).Connect(ctx, a, nil); err != nil {
+			cancel()
+			return nil, func() {}, errors.New("local media MCP failed to start")
+		}
+		transport = b
+	} else if c.transport() == "stdio" {
 		command := exec.CommandContext(ctx, c.Command, c.Args...)
 		command.WaitDelay = 200 * time.Millisecond
 		// Server stderr can contain credentials; do not copy it to runtime logs.

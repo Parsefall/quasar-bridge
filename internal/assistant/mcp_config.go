@@ -79,7 +79,18 @@ func validateMCP(servers []MCPServerConfig) error {
 		if c.TimeoutMS != 0 && (c.TimeoutMS < 100 || c.TimeoutMS > 60000) || c.MaxResultChars != 0 && (c.MaxResultChars < 100 || c.MaxResultChars > 20000) {
 			return fail("invalid timeout_ms or max_result_chars")
 		}
-		if c.transport() == "stdio" {
+		if c.transport() == "orion_media" {
+			if c.Command != "" || c.URL != "" || c.URLEnv != "" || c.BearerTokenEnv != "" || len(c.HeadersEnv)+len(c.Args)+len(c.Env)+len(c.EnvFrom) != 0 || c.AllowPrivateHistory || len(c.AllowedTools) == 0 {
+				return fail("orion_media requires an explicit allowlist, no external endpoint, process, credentials or private history")
+			}
+			for _, name := range c.AllowedTools {
+				switch name {
+				case "search_radio", "play_radio", "play_yandex_music", "play_youtube":
+				default:
+					return fail("unknown orion_media tool")
+				}
+			}
+		} else if c.transport() == "stdio" {
 			if c.Command == "" || c.URL != "" || c.URLEnv != "" || c.BearerTokenEnv != "" || len(c.HeadersEnv) > 0 || len(c.Args) > 64 || strings.ContainsRune(c.Command, 0) {
 				return fail("stdio requires command/args and no HTTP settings")
 			}

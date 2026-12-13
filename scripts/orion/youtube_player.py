@@ -1,0 +1,207 @@
+"""Dedicated desktop companion for the station's optional YouTube tool."""
+import argparse
+import base64
+import time
+from concurrent.futures import ThreadPoolExecutor
+import threading
+from firefox_player import Firefox
+import http.client
+import imageio_ffmpeg
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ADDONS = {"uBlock0@raymondhill.net", "sponsorBlocker@ajay.app"}
+BRIDGE = "/data/opt/quasar-bridge/app/bin/quasar-bridge"
+
+
+def check_profile(root):
+    data = json.loads((root / "profile/extensions.json").read_text(encoding="utf-8"))
+    active = {x["id"] for x in data["addons"] if x.get("active") and not x.get("appDisabled")}
+    if not ADDONS.issubset(active) or not all((root / p).is_file() for p in ("core/firefox.exe", "driver/geckodriver.exe")):
+        raise RuntimeError("Dedicated Firefox or required extensions unavailable")
+
+
+def find_video(query):
+    if (not isinstance(query, str) or not 1 <= len(query.strip()) <= 160
+            or not query.isprintable() or any(c in query for c in "/:\\")):
+        raise ValueError("Invalid search text")
+    # Metadata only. No account, cookies, audio extraction or custom URL.
+    result = subprocess.run(
+        [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-cache-dir",
+         "--no-plugin-dirs", "--flat-playlist", "--simulate", "--playlist-end", "1",
+         "--socket-timeout", "4", "--extractor-retries", "0", "--retries", "0",
+         "--print", "%(id)s", "--", "ytsearch1:" + query],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        timeout=9, check=True, encoding="utf-8")
+    video = result.stdout.strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video):
+        raise ValueError("No matching YouTube ID")
+    return "https://www.youtube.com/watch?v=" + video
+
+
+class Desktop:
+    """Owns only the Firefox instance launched for this request."""
+
+    def __init__(self, root, pipe, probe):
+        self.root, self.pipe, self.probe = root, pipe, probe
+        self.browser = self.encoder = self.reader = self.worker = None
+        self.writes = threading.Lock()
+        self.stopped = threading.Event()
+        self.ready = threading.Event()
+        self.claimed = threading.Event()
+
+    def send(self, line):
+        with self.writes:
+            print(line, file=self.pipe, flush=True)
+
+    def open(self, query):
+        self.stop()
+        check_profile(self.root)
+        begin = time.monotonic()
+        self.browser = Firefox(self.root, self.probe)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            search = None if self.probe else pool.submit(find_video, query)
+            self.browser.warm()
+            self.browser.visit("" if self.probe else search.result())
+        check_profile(self.root)
+        self.stopped.clear()
+        self.ready.clear()
+        self.claimed.clear()
+        # Encoded audio arrives over a private pipe. No sound card, microphone
+        # or system mixer is opened by the companion.
+        self.encoder = subprocess.Popen(
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-loglevel", "error",
+             "-f","ogg","-probesize","4096","-analyzeduration","0","-i","pipe:0",
+             "-vn","-ar","44100","-ac","2","-codec:a","libmp3lame",
+             "-b:a","192k","-id3v2_version","0","-map_metadata","-1","-write_xing","0","-flush_packets","1","-f","mp3","pipe:1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        self.reader = threading.Thread(target=self.read_tab, args=(self.browser,self.encoder), daemon=True)
+        self.worker = threading.Thread(target=self.pump, args=(self.encoder,), daemon=True)
+        self.reader.start()
+        self.worker.start()
+        # The station times out on an HTTP response without audio. Hold the
+        # handoff until Firefox has decoded media and we have a short pre-roll.
+        if not self.ready.wait(max(0, 9.5-(time.monotonic()-begin))):
+            raise RuntimeError("No audio ready")
+        print("MP3 ready in %.2fs" % (time.monotonic()-begin), flush=True)
+
+    def start(self):
+        if not self.worker or not self.ready.is_set():
+            raise RuntimeError("No preloaded audio")
+        self.claimed.set()
+
+    def read_tab(self, browser, encoder):
+        try:
+            with encoder.stdin as stream:
+                for packet in browser.packets(self.stopped):
+                    stream.write(packet)
+                    stream.flush()
+        except (ValueError, KeyError, OSError, RuntimeError, http.client.HTTPException):
+            if not self.stopped.is_set():
+                print("No player audio. Check account or video availability.", flush=True)
+
+    def pump(self, encoder):
+        volume = 0
+        try:
+            data = encoder.stdout.read(32768)
+            if not data:
+                return
+            self.ready.set()
+            if not self.claimed.wait(13) or self.stopped.is_set():
+                return
+            while data:
+                volume += len(data)
+                for i in range(0,len(data),4096):
+                    self.send("audio " + base64.b64encode(data[i:i+4096]).decode("ascii"))
+                data = encoder.stdout.read(4096)
+            self.send("end")
+        except (BrokenPipeError, OSError, ValueError):
+            return
+        finally:
+            print("Stream ended, bytes:", volume, flush=True)
+
+    def stop(self):
+        self.stopped.set()
+        self.claimed.set()
+        if self.encoder and self.encoder.poll() is None:
+            self.encoder.terminate()
+            self.encoder.wait(timeout=3)
+        if self.worker:
+            self.worker.join(timeout=3)
+        if self.reader:
+            self.reader.join(timeout=4)
+        if self.browser:
+            self.browser.close()
+        self.browser = self.encoder = self.worker = self.reader = None
+
+
+def run(args):
+    check_profile(args.player)
+    if args.check:
+        find_video("Big Buck Bunny Blender Foundation")
+        print("Firefox, extensions and YouTube search OK. Playback not started.")
+        return
+    if not args.host or not re.fullmatch(r"[a-zA-Z0-9_.]+", args.host):
+        raise ValueError("Supply the local speaker hostname or address")
+    if not args.key:
+        raise ValueError("Supply the SSH key path")
+    cmd = [args.ssh, "-T", "-p", str(args.port), "-i", str(args.key),
+           "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
+           "-o", "ClearAllForwardings=yes", "-o", "ServerAliveInterval=20",
+           "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=8",
+           "root@" + args.host, BRIDGE + " -youtube-relay"]
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          encoding="utf-8", bufsize=1) as proc:
+        desktop = Desktop(args.player, proc.stdin, args.tone_test)
+        try:
+            if proc.stdout.readline(128).strip() != "ready":
+                raise RuntimeError("Relay unavailable or another player is running")
+            print("YouTube ready. Ctrl+C to disconnect.", flush=True)
+            if args.pair_test:
+                return
+            while line := proc.stdout.readline(2048):
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict) and list(obj) == ["query"]:
+                        desktop.open(obj["query"])
+                        desktop.send("opened")
+                    elif obj == {"capture": True}:
+                        desktop.start()
+                    elif obj == {"stop": True}:
+                        desktop.stop()
+                        if args.tone_test:
+                            return
+                    else:
+                        raise ValueError("Invalid request")
+                except (ValueError, OSError, RuntimeError, KeyError, http.client.HTTPException, subprocess.SubprocessError):
+                    desktop.stop()
+                    desktop.send("failed")
+                    print("Could not open YouTube.", flush=True)
+        finally:
+            desktop.stop()
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--player", required=True, type=Path)
+    p.add_argument("--ssh", default="ssh")
+    p.add_argument("--key", type=Path)
+    p.add_argument("--host")
+    p.add_argument("--port", type=int, default=2222)
+    p.add_argument("--tone-test", action="store_true", help="use only local test-player.html, never a live video")
+    p.add_argument("--check", action="store_true")
+    p.add_argument("--pair-test", action="store_true")
+    try:
+        run(p.parse_args())
+    except KeyboardInterrupt:
+        pass

@@ -48,7 +48,10 @@ func resolveQuery(ctx context.Context, resolver bridge.Resolver, queue *assistan
 		playback = append(playback, captured)
 		return nil
 	})
-	resolution, err := resolver.Resolve(ctx, text)
+	resolution, err := resolver.Resolve(sound.WithMediaInput(sound.SimulateMedia(ctx), text), text)
+	if err == nil && resolution.Route == "yandex_music" {
+		return queryResolution{Resolution: resolution, PlaybackSimulated: true}, ctx.Err()
+	}
 	if err == nil && resolution.Route == "yandex" {
 		if ctx.Err() != nil {
 			err = ctx.Err()

@@ -14,6 +14,7 @@ import (
 	"quasarbridge/internal/llm"
 	"quasarbridge/internal/playback"
 	"quasarbridge/internal/reply"
+	"quasarbridge/internal/sound"
 	"quasarbridge/internal/webaddress"
 )
 
@@ -238,6 +239,12 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	}
 	if !e.dialogue().Current(ctx, ticket) {
 		return r, context.Canceled
+	}
+	if errors.Is(err, sound.ErrYandexMusic) && sound.MediaInput(ctx) != "" {
+		if !e.dialogue().Clear(ctx, ticket) {
+			return r, context.Canceled
+		}
+		return Resolution{Route: "yandex_music"}, nil
 	}
 	if err != nil {
 		r.Answer = answer

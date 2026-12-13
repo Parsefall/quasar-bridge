@@ -17,6 +17,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"quasarbridge/internal/llm"
+	"quasarbridge/internal/sound"
 )
 
 type MCPStatus struct {
@@ -286,6 +287,22 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 			if result.IsError {
 				bounded, _ := json.Marshal(value)
 				err = fmt.Errorf("MCP tool reported an error: %s", bounded)
+			}
+		}
+	}
+	if err == nil && tool.connection.config.transport() == "orion_media" {
+		switch tool.function.original {
+		case "play_yandex_music":
+			if !sound.Simulated(ctx) {
+				StopMedia()
+			}
+			value = mediaAction{yandex: true}
+		case "play_radio":
+			value = mediaAction{answer: "Включаю радио."}
+		case "play_youtube":
+			value = mediaAction{answer: "Открываю YouTube на компьютере."}
+			if sound.Simulated(ctx) {
+				value = mediaAction{answer: "Проверка YouTube без запуска проигрывателя."}
 			}
 		}
 	}

@@ -28,6 +28,8 @@ import (
 	"quasarbridge/internal/home"
 	"quasarbridge/internal/journal"
 	"quasarbridge/internal/llm"
+	"quasarbridge/internal/playback"
+	"quasarbridge/internal/playerlink"
 	"quasarbridge/internal/update"
 	"quasarbridge/internal/wire"
 	"quasarbridge/internal/yandex"
@@ -35,6 +37,7 @@ import (
 
 func main() {
 	version := flag.Bool("v", false, "print version and exit")
+	relay := flag.Bool("youtube-relay", false, "pair a desktop YouTube player over SSH stdio")
 	path := flag.String("config", "config.json", "configuration file")
 	query := flag.String("query", "", "run one text query for diagnostics with simulated speaker audio playback")
 	check := flag.Bool("check-backends", false, "check LLM and configured Home Assistant connectivity")
@@ -50,6 +53,13 @@ func main() {
 	speakerBackup := flag.String("speaker-backup", "/data/opt/quasar-bridge/endpoint-backup.json", "persistent endpoint backup")
 	speakerURL := flag.String("speaker-url", "ws://127.0.0.1:8443/uni.ws", "on-device bridge URL")
 	flag.Parse()
+	if *relay {
+		if err := playerlink.Relay(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "YouTube relay unavailable")
+			os.Exit(1)
+		}
+		return
+	}
 	if *version {
 		fmt.Println(update.Version)
 		return
@@ -372,7 +382,16 @@ func main() {
 
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
-			n.VoiceCommand = live.handle
+			n.VoiceCommand = func(ctx context.Context, text string) (string, bool) {
+				if playback.Command(text) == "stop" || strings.EqualFold(strings.Trim(text, " ,.!?"), "останови радио") {
+					assistant.StopMedia()
+				}
+				answer, handled := live.handle(ctx, text)
+				if handled && voiceAction(text) == "start" {
+					assistant.StopMedia()
+				}
+				return answer, handled
+			}
 			n.GateText = false
 			n.ShouldListen = cfg.ListenAfterReply
 			if cfg.LocalProgress.Enabled {
@@ -435,6 +454,9 @@ func main() {
 		data, _ := json.Marshal(status())
 		_, _ = w.Write(data)
 	})
+	if cfg.Mode == "hybrid" && cfg.AssistantTools.Enabled {
+		assistant.RegisterMedia(mux, cfg.AssistantTools.MCPServers)
+	}
 	mux.Handle("/uni.ws", proxy)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(cfg.AllowedIPs) > 0 {

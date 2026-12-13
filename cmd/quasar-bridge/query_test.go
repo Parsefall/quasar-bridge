@@ -19,6 +19,18 @@ func (f queryResolverFunc) Resolve(ctx context.Context, text string) (bridge.Res
 	return f(ctx, text)
 }
 
+func TestOrionMediaQueryCannotStartCloudPlayback(t *testing.T) {
+	r, err := resolveQuery(t.Context(), queryResolverFunc(func(ctx context.Context, s string) (bridge.Resolution, error) {
+		if !sound.Simulated(ctx) || sound.MediaInput(ctx) != s {
+			t.Fatal("diagnostics not isolated")
+		}
+		return bridge.Resolution{Route: "yandex_music"}, nil
+	}), nil, "включи музыку", func(context.Context, string) (string, error) { t.Fatal("unexpected cloud request"); return "", nil })
+	if err != nil || !r.PlaybackSimulated {
+		t.Fatal(r, err)
+	}
+}
+
 // A failed or canceled resolution must discard even previously captured playback.
 func TestResolveQueryDiscardsFailedPlayback(t *testing.T) {
 	for _, tc := range []struct {

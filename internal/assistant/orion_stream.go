@@ -1,0 +1,189 @@
+package assistant
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"quasarbridge/internal/playerlink"
+	"quasarbridge/internal/sound"
+)
+
+// One unguessable short-lived ticket per speaker. Only the firmware player
+// on this same device can consume the stream. URLs never come from the model.
+type streamTicket struct {
+	path    string
+	station *station
+	pc      net.Conn
+	active  bool
+	timer   *time.Timer
+	cancel  context.CancelFunc
+}
+type mediaStreams struct {
+	mu      sync.Mutex
+	current *streamTicket
+}
+
+var localStreams mediaStreams
+
+const streamPrefix = "/orion-media/"
+
+func RegisterMedia(mux *http.ServeMux, servers []MCPServerConfig) {
+	for _, c := range servers {
+		if !c.Disabled && c.transport() == "orion_media" {
+			mux.Handle(streamPrefix, &localStreams)
+			return
+		}
+	}
+}
+
+// A firmware stop can leave an HTTP connection paused indefinitely.
+// Release the desktop process and radio bandwidth even in that case.
+func StopMedia() {
+	localStreams.mu.Lock()
+	defer localStreams.mu.Unlock()
+	localStreams.closeLocked()
+}
+func (m *mediaStreams) closeLocked() {
+	t := m.current
+	if t == nil {
+		return
+	}
+	m.current = nil
+	if t.timer != nil {
+		t.timer.Stop()
+	}
+	if t.cancel != nil {
+		t.cancel()
+	}
+	if t.pc != nil {
+		t.pc.Close()
+	}
+}
+func (m *mediaStreams) retire(t *streamTicket) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.current == t {
+		m.closeLocked()
+	}
+}
+func (m *mediaStreams) start(ctx context.Context, s *station, q string) error {
+	if !sound.HasPlayer(ctx) || ctx.Err() != nil {
+		return errors.New("требуется активный запрос с колонки")
+	}
+	title := "YouTube"
+	if s != nil {
+		title = s.Name
+	}
+	r := sound.Request{Title: title, StreamID: sound.NewStreamID()}
+	if sound.Simulated(ctx) {
+		if s == nil {
+			return nil
+		}
+		r.URL = s.url
+		return sound.Play(ctx, r)
+	}
+	t := &streamTicket{station: s, path: streamPrefix + rand.Text() + ".mp3"}
+	if s == nil {
+		m.mu.Lock()
+		if m.current != nil && m.current.pc != nil {
+			m.closeLocked()
+		}
+		m.mu.Unlock()
+		c, err := playerlink.Play(ctx, q)
+		if err != nil {
+			return err
+		}
+		t.pc = c
+	}
+	m.mu.Lock()
+	m.closeLocked()
+	m.current = t
+	t.timer = time.AfterFunc(11*time.Second, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.current == t && !t.active {
+			slog.Warn("orion_stream_unclaimed")
+			m.closeLocked()
+		}
+	})
+	m.mu.Unlock()
+	r.URL = "http://127.0.0.1:8443" + t.path
+	if err := sound.Play(ctx, r); err != nil {
+		m.retire(t)
+		return err
+	}
+	return nil
+}
+
+func (m *mediaStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if !net.ParseIP(host).IsLoopback() || (r.Method != "GET" && r.Method != "HEAD") {
+		http.NotFound(w, r)
+		return
+	}
+	m.mu.Lock()
+	t := m.current
+	if t == nil || r.URL.Path != t.path || t.active {
+		m.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "audio/mpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Accept-Ranges", "none")
+	if r.Method == "HEAD" {
+		m.mu.Unlock()
+		return
+	}
+	t.active = true
+	t.timer.Stop()
+	ctx, cancel := context.WithCancel(r.Context())
+	t.cancel = cancel
+	m.mu.Unlock()
+	defer m.retire(t)
+	var src io.Reader
+	if t.pc != nil {
+		stop := context.AfterFunc(ctx, func() { t.pc.Close() })
+		defer stop()
+		if _, err := t.pc.Write([]byte("S")); err != nil {
+			http.Error(w, "player disconnected", 502)
+			return
+		}
+		src = t.pc
+	} else {
+		req, err := http.NewRequestWithContext(ctx, "GET", t.station.url, nil)
+		if err != nil {
+			http.Error(w, "invalid source", 502)
+			return
+		}
+		client := http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 7 * time.Second, TLSHandshakeTimeout: 5 * time.Second, DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		res, err := client.Do(req)
+		if err != nil {
+			slog.Warn("orion_radio_network")
+			http.Error(w, "radio unavailable", 502)
+			return
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 || !strings.HasPrefix(strings.ToLower(res.Header.Get("Content-Type")), "audio/mpeg") {
+			slog.Warn("orion_radio_format", "status", res.StatusCode)
+			http.Error(w, "not MP3", 502)
+			return
+		}
+		src = res.Body
+	}
+	slog.Info("orion_stream_started", "desktop", t.pc != nil)
+	w.WriteHeader(200)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	n, _ := io.Copy(w, src)
+	slog.Info("orion_stream_closed", "bytes", n)
+}

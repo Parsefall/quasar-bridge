@@ -37,6 +37,7 @@ import (
 
 	"quasarbridge/internal/llm"
 	"quasarbridge/internal/reply"
+	"quasarbridge/internal/sound"
 	"quasarbridge/internal/wire"
 )
 
@@ -605,7 +606,7 @@ func TestVoiceCommandRequiresFinalVoiceInput(t *testing.T) {
 }
 
 func TestVoiceRoutesOnlyAfterFinalASR(t *testing.T) {
-	for _, route := range []string{"yandex", "home", "empty", "home_disabled"} {
+	for _, route := range []string{"yandex", "home", "empty", "home_disabled", "music_handoff"} {
 		t.Run(route, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
@@ -618,6 +619,21 @@ func TestVoiceRoutesOnlyAfterFinalASR(t *testing.T) {
 			})
 			if route == "home_disabled" {
 				resolver = new(Engine)
+			}
+			if route == "music_handoff" {
+				e := &Engine{Assistant: completionFunc(func(ctx context.Context, _ []llm.Message, _ bool) (string, error) {
+					if sound.MediaInput(ctx) != "включи песню" {
+						t.Error("original speech was not preserved")
+					}
+					return "", sound.ErrYandexMusic
+				})}
+				cfg := DefaultRoutingConfig()
+				cfg.Rules = nil
+				cfg.DefaultRoute = "llm"
+				if err := e.SetRouting(cfg); err != nil {
+					t.Fatal(err)
+				}
+				resolver = e
 			}
 			n := NewNative(ctx, func(_ context.Context, _ websocket.MessageType, b []byte) error { up <- b; return nil }, func(context.Context, websocket.MessageType, []byte) error { return nil }, resolver)
 			defer n.Close()
@@ -633,6 +649,9 @@ func TestVoiceRoutesOnlyAfterFinalASR(t *testing.T) {
 				t.Fatal("microphone audio changed")
 			}
 			normalized := "включи свет"
+			if route == "music_handoff" {
+				normalized = "включи песню"
+			}
 			if route == "empty" {
 				normalized = ""
 			}

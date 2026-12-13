@@ -1,0 +1,30 @@
+package sound
+
+import (
+	"context"
+	"errors"
+)
+
+// Only a pending native ASR request (or an isolated diagnostics simulation)
+// can be handed back to the original music provider. Text from the model,
+// dialogue history, tools or web pages must never become a speaker command.
+type mediaInputKey struct{}
+type simulationKey struct{}
+
+func SimulateMedia(ctx context.Context) context.Context {
+	return context.WithValue(ctx, simulationKey{}, true)
+}
+func Simulated(ctx context.Context) bool {
+	simulate, _ := ctx.Value(simulationKey{}).(bool)
+	return simulate
+}
+
+func WithMediaInput(ctx context.Context, original string) context.Context {
+	return context.WithValue(ctx, mediaInputKey{}, original)
+}
+func MediaInput(ctx context.Context) string {
+	original, _ := ctx.Value(mediaInputKey{}).(string)
+	return original
+}
+
+var ErrYandexMusic = errors.New("continue the original speaker music request")
