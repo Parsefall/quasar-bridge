@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"quasarbridge/internal/playerlink"
+	"quasarbridge/internal/reply"
 	"quasarbridge/internal/sound"
 )
 
@@ -295,10 +296,15 @@ func SeekMedia(ctx context.Context, raw string) (string, bool) {
 	}
 	return doSeek(ctx, text)
 }
+func playerMoved(ctx context.Context) (string, bool) {
+	reply.MarkPlayerAck(ctx)
+	return "Готово.", true
+}
+
 func doSeek(ctx context.Context, text string) (string, bool) {
 	switch playerlink.Seek(ctx, text) {
 	case "moved":
-		return "Готово.", true
+		return playerMoved(ctx)
 	case "end":
 		return "Дальше нет подходящей отметки.", true
 	case "missing":

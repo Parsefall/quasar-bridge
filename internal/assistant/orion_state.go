@@ -403,7 +403,7 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 		}
 		switch playerlink.Seek(ctx, "@"+action) {
 		case "moved":
-			return "Готово.", true
+			return playerMoved(ctx)
 		case "end":
 			if action == "previous" {
 				return "Это начало очереди.", true

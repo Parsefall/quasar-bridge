@@ -10,6 +10,7 @@ type policyKey struct{}
 
 type policy struct {
 	suppressed atomic.Bool
+	playerAck  atomic.Bool
 	delivery   context.Context
 	delivered  context.CancelFunc
 	playback   context.Context
@@ -36,6 +37,19 @@ func SuppressListening(ctx context.Context) {
 func ListeningAllowed(ctx context.Context) bool {
 	p, ok := ctx.Value(policyKey{}).(*policy)
 	return !ok || !p.suppressed.Load()
+}
+
+// MarkPlayerAck marks only successful in-place player changes. Keep the
+// response card and let the changed audio serve as confirmation.
+func MarkPlayerAck(ctx context.Context) {
+	if p, ok := ctx.Value(policyKey{}).(*policy); ok {
+		p.playerAck.Store(true)
+	}
+}
+
+func PlayerAck(ctx context.Context) bool {
+	p, ok := ctx.Value(policyKey{}).(*policy)
+	return ok && p.playerAck.Load()
 }
 
 // DeliveryContext outlives the model's tool context. It ends when the final

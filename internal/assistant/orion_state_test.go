@@ -10,6 +10,7 @@ import (
 
 	"quasarbridge/internal/llm"
 	"quasarbridge/internal/playerlink"
+	"quasarbridge/internal/reply"
 	"quasarbridge/internal/sound"
 )
 
@@ -246,5 +247,13 @@ func TestOrionExternalEndGuardsAgainstAutoNext(t *testing.T) {
 	StopMedia()
 	if OwnsPlayback() {
 		t.Fatal("explicit native handoff still blocked")
+	}
+}
+
+func TestOrionPlayerAckScope(t *testing.T) {
+	ctx := reply.WithPolicy(t.Context())
+	text, ok := playerMoved(sound.WithShortcut(context.WithoutCancel(ctx)))
+	if !ok || text == "" || !reply.PlayerAck(ctx) || reply.PlayerAck(reply.WithPolicy(ctx)) {
+		t.Fatal("acknowledgment not scoped to one speaker request")
 	}
 }

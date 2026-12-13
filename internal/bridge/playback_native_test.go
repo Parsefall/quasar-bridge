@@ -12,6 +12,7 @@ import (
 	request "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/alice_request"
 	"google.golang.org/protobuf/proto"
 
+	"quasarbridge/internal/reply"
 	"quasarbridge/internal/sound"
 	"quasarbridge/internal/wire"
 )
@@ -169,6 +170,63 @@ func TestOrionFirmwareShortcuts(t *testing.T) {
 			}
 			if len(up) != 0 || len(dirs) != 1 || dirs[0].GetName() != want {
 				t.Fatal(len(up), dirs)
+			}
+		})
+	}
+}
+
+func TestOrionInPlacePlaybackReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		ack          bool
+	}{
+		{"next", "Готово.", true},
+		{"seek", "Готово.", true},
+		{"info", "Сейчас играет песня.", false},
+		{"error", "Плеер не подтвердил переключение.", false},
+		{"unmarked", "Готово.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, up, down := soundSession(t, resolverFunc(func(context.Context, string) (Resolution, error) {
+				t.Error("unexpected fallback")
+				return Resolution{}, nil
+			}))
+			n.ShouldListen = true
+			n.MediaCommand = func(ctx context.Context, _ string) (string, bool) {
+				if tc.ack {
+					reply.MarkPlayerAck(context.WithoutCancel(ctx))
+				}
+				return tc.answer, true
+			}
+			f := wire.Decode(soundInput("in-place"), wire.ClientToServer)
+			req := f.Client.GetEvent().GetTextInput().GetRequest()
+			req.Event.Text = new(tc.name)
+			req.DeviceStateType = &request.TAliceRequestProto_TRequest_DeviceState{DeviceState: &device.TDeviceState{AudioPlayer: &device.TDeviceState_TAudioPlayer{}}}
+			if err := n.Client(t.Context(), websocket.MessageBinary, aa(f.Client)); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				frame := nextSoundFrame(t, down)
+				r := frame.Server.GetEvent().GetAliceResponse()
+				if r == nil {
+					continue
+				}
+				v := r.GetVoiceResponse()
+				if v.GetShouldListen() || v.GetHasVoiceResponse() == tc.ack || len(r.GetResponse().GetDirectives()) != 0 {
+					t.Fatal("wrong response flags")
+				}
+				if tc.ack {
+					if v.GetOutputSpeech().GetText() != "" {
+						t.Fatal("spoken acknowledgment")
+					}
+					n.wg.Wait()
+					if len(up) != 0 {
+						t.Fatal("unwanted TTS request")
+					}
+				} else if v.GetOutputSpeech().GetText() != tc.answer || nextSoundFrame(t, up).Kind() != "TtsGenerate" {
+					t.Fatal("missing speech")
+				}
+				break
 			}
 		})
 	}
