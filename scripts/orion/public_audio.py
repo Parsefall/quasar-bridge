@@ -12,6 +12,14 @@ from timeline import Timeline, STAMP, sponsor_data
 ID = re.compile(r"[0-9A-Za-z_-]{11}")
 
 
+def needs_login(error):
+    # Return only a fixed error code. Provider errors can contain private URLs.
+    message = str(error).casefold()
+    return any(s in message for s in ("sign in to confirm", "login required",
+                                      "please sign in", "sign in to view",
+                                      "sign in if", "not a bot"))
+
+
 class Quiet:
     def debug(self, msg):
         pass
@@ -82,6 +90,8 @@ if __name__ == "__main__":
         req = json.loads(sys.stdin.buffer.read(160000))
         result = seek(req) if req.get("op") == "seek" else resolve(req)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",",":")))
-    except Exception:
-        # Some libraries include signed URLs in error strings.
-        sys.exit(1)
+    except Exception as error:
+        if needs_login(error):
+            print('{"failure":"login"}')
+        else:
+            sys.exit(1)

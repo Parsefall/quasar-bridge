@@ -36,7 +36,8 @@ import (
 
 func main() {
 	version := flag.Bool("v", false, "print version and exit")
-	relay := flag.Bool("youtube-relay", false, "pair a desktop YouTube player over SSH stdio")
+	feed := flag.Bool("youtube-account", false, "receive a paired YouTube feed over SSH stdio")
+	relay := flag.Bool("youtube-relay", false, "pair a desktop VK player over SSH stdio")
 	path := flag.String("config", "config.json", "configuration file")
 	query := flag.String("query", "", "run one text query for diagnostics with simulated speaker audio playback")
 	check := flag.Bool("check-backends", false, "check LLM and configured Home Assistant connectivity")
@@ -52,6 +53,13 @@ func main() {
 	speakerBackup := flag.String("speaker-backup", "/data/opt/quasar-bridge/endpoint-backup.json", "persistent endpoint backup")
 	speakerURL := flag.String("speaker-url", "ws://127.0.0.1:8443/uni.ws", "on-device bridge URL")
 	flag.Parse()
+	if *feed {
+		if err := playerlink.FeedRelay(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "YouTube feed unavailable")
+			os.Exit(1)
+		}
+		return
+	}
 	if *relay {
 		if err := playerlink.Relay(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "YouTube relay unavailable")

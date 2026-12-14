@@ -152,12 +152,13 @@ func (m *mediaStreams) openSource(ctx context.Context, s *station, q string, sav
 	m.mu.Unlock()
 	if s == nil && queue == nil {
 		var err error
+		if !vk {
+			return errors.New("YouTube воспроизводится только на Станции")
+		}
 		if saved != nil {
 			t.pc, err = playerlink.Resume(ctx, saved.state)
-		} else if vk {
-			t.pc, err = playerlink.PlayVK(ctx, q, mode)
 		} else {
-			t.pc, err = playerlink.Play(ctx, q)
+			t.pc, err = playerlink.PlayVK(ctx, q, mode)
 		}
 		if err != nil {
 			return err

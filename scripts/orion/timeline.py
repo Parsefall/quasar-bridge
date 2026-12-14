@@ -13,6 +13,12 @@ import urllib.request
 CATEGORIES = ("sponsor", "selfpromo", "interaction", "intro", "outro",
               "preview", "filler", "music_offtopic", "chapter", "poi_highlight")
 PERFORMANCE = re.compile(r"\b(?:раунд\w*|round\w*|куплет\w*|verse\w*|припев\w*|chorus|трек|песн[яи]|music|song|performance|бит|фристайл|freestyle)\b",re.I)
+# Accept explicit ad break headings only. A title discussing ads,
+# a song called "Реклама" or an unbounded last chapter is ambiguous.
+AD_BREAK = re.compile(
+    r"^(?:реклама|рекламн(?:ая (?:пауза|интеграция|вставка)|ый блок)|"
+    r"наш спонсор|спонсор выпуска|партнер выпуска|ad break|sponsor(?:ed segment)?|"
+    r"paid promotion|advertisement)(?:$|\s*[:–—-]\s*\S)",re.I)
 STAMP = re.compile(r"(?<![\d:])(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)(?:\s*(AM|PM)\b)?",re.I)
 NUMBERS = {
     "ноль":0, "одну":1, "один":1, "одна":1, "две":2, "два":2, "три":3,
@@ -116,13 +122,22 @@ def sponsor_data(url):
         return []
     prefix=hashlib.sha256(video.encode()).hexdigest()[:4]
     query=urllib.parse.urlencode(dict(categories=json.dumps(CATEGORIES,separators=(",",":")),
-                                     actionTypes='["skip","chapter","poi"]'))
+                                     actionTypes='["skip","mute","chapter","poi"]'))
     try:
         with urllib.request.urlopen("https://sponsor.ajay.app/api/skipSegments/"+prefix+"?"+query,timeout=4) as res:
             groups=json.loads(res.read(2_000_001))
-        return next((g["segments"][:200] for g in groups if g.get("videoID")==video),[])
+        items=next((g["segments"][:200] for g in groups if g.get("videoID")==video),[])
+        return audio_actions(items)
     except (OSError,ValueError,TypeError,KeyError,AttributeError):
         return []
+
+
+def audio_actions(items):
+    # This player has no video. A marked spoken promotion would otherwise
+    # leave only silence, so treat audio-only promo mutes as skips.
+    return [{**s,"actionType":"skip"} if s.get("actionType")=="mute" and
+            s.get("category") in ("sponsor","selfpromo","interaction") else s
+            for s in items if isinstance(s,dict)]
 
 
 def segment_map(items,duration):
@@ -185,6 +200,12 @@ class Timeline:
                        for i,m in enumerate(self.marks)):
                     continue
             self.skip.append(seg)
+        for cur,nxt in zip(self.marks,self.marks[1:]):
+            title=norm(cur.title).strip("[]() ")
+            gap=nxt.start-cur.start
+            if (AD_BREAK.match(title) and not PERFORMANCE.search(title)
+                    and 1<=gap<=240 and gap<self.length*.5):
+                self.skip.append(Segment(cur.start,nxt.start,"sponsor"))
         if len(self.marks)>=2:
             intro,first=self.marks[:2]
             if (intro.start<2 and re.search(r"\b(?:intro|интро|вступлени\w*|заставка|предисловие)\b",norm(intro.title))

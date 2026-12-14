@@ -65,6 +65,14 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 		defer close()
 		a.Tools = tools
 	}
+	if request, ok := a.Tools.(*mcpRequestTools); ok && request.stationRequest {
+		if answer, handled := loginReply(ctx); handled {
+			return answer, nil
+		}
+		if request.privateDigest {
+			ctx = llm.WithoutHostedTools(ctx)
+		}
+	}
 	// Qwen chat templates require exactly one initial system message.
 	system := a.SystemPrompt
 	if strings.TrimSpace(system) == "" {
@@ -110,7 +118,10 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 		for _, function := range planned {
 			call := llm.ToolCall{ID: "context-" + uuid.NewV4().String(), Type: "function", Function: function}
 			seen[call.ID] = true
-			result, _, err := a.execute(ctx, call, historyRead, "context")
+			result, action, err := a.execute(ctx, call, historyRead, "context")
+			if action != nil && action.answer != "" {
+				return action.answer, nil
+			}
 			if err != nil {
 				return "", err
 			}

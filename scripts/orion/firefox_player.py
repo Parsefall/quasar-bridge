@@ -125,7 +125,8 @@ def local_port():
 
 
 class Firefox:
-    def __init__(self, root, probe=False):
+    def __init__(self, root, probe=False, *, profile=None):
+        self.profile = profile if profile is not None else (root / "profile" if root else None)
         self.root, self.probe = root, probe
         self.proc = self.session = None
         self.port = local_port()
@@ -181,7 +182,7 @@ class Firefox:
         else:
             raise RuntimeError("Firefox driver is not ready")
         opts = {"binary":str(self.root / "core/firefox.exe"),
-                "args":["-headless","-no-remote","-profile",str(self.root / "profile")],
+                "args":["-headless","-no-remote","-profile",str(self.profile)],
                 "prefs":{"media.volume_scale":"0.0","media.autoplay.default":1,
                          "media.autoplay.allow-muted":True,"dom.webnotifications.enabled":False,
                          "dom.push.enabled":False,"dom.disable_open_during_load":True,

@@ -17,6 +17,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"quasarbridge/internal/llm"
+	"quasarbridge/internal/playerlink"
 	"quasarbridge/internal/reply"
 	"quasarbridge/internal/sound"
 )
@@ -49,6 +50,7 @@ type mcpCachedCall struct {
 	err    error
 }
 type mcpRequestTools struct {
+	privateDigest  bool
 	stationRequest bool
 	*Tools
 	connections []*mcpConnection
@@ -61,6 +63,13 @@ type mcpRequestTools struct {
 // Pass fresh state as untrusted tool output with each physical request.
 // Diagnostics, text clients and external tools cannot opt into this feed.
 func (t *mcpRequestTools) InitialCallsForConversation(messages []llm.Message) []llm.FunctionCall {
+	if t.privateDigest {
+		for name, tool := range t.tools {
+			if tool.connection.config.transport() == "orion_media" && tool.function.original == "youtube_digest" {
+				return []llm.FunctionCall{{Name: name, Arguments: "{}"}}
+			}
+		}
+	}
 	planned := t.Tools.InitialCallsForConversation(messages)
 	if t.stationRequest && len(planned) < 2 {
 		for name, tool := range t.tools {
@@ -88,6 +97,7 @@ func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
 		return t, func() {}
 	}
 	r := &mcpRequestTools{stationRequest: sound.HasPlayer(ctx) && sound.MediaInput(ctx) != "" && !sound.Simulated(ctx), Tools: t, tools: map[string]mcpTool{}, calls: map[string]mcpCachedCall{}, definitions: t.Definitions()}
+	r.privateDigest = r.stationRequest && feedScope(sound.MediaInput(ctx)) != ""
 	r.connections = make([]*mcpConnection, len(t.Config.MCPServers))
 	var wg sync.WaitGroup
 	for i, cfg := range t.Config.MCPServers {
@@ -224,7 +234,18 @@ func discoverMCP(ctx context.Context, cfg MCPServerConfig) *mcpConnection {
 	return c
 }
 
-func (t *mcpRequestTools) Definitions() []llm.Tool { return t.definitions }
+func (t *mcpRequestTools) Definitions() []llm.Tool {
+	if t.privateDigest {
+		for _, def := range t.definitions {
+			tool, ok := t.tools[def.Function.Name]
+			if ok && tool.function.original == "youtube_digest" && tool.connection.config.transport() == "orion_media" {
+				return []llm.Tool{def}
+			}
+		}
+		return nil
+	}
+	return t.definitions
+}
 func (t *mcpRequestTools) AllowedAfterHistory(name string) bool {
 	if tool, ok := t.tools[name]; ok {
 		return tool.connection.config.AllowPrivateHistory
@@ -248,6 +269,9 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 		return nil, err
 	}
 	tool, ok := t.tools[name]
+	if t.privateDigest && (!ok || tool.function.original != "youtube_digest" || tool.connection.config.transport() != "orion_media") {
+		return nil, errors.New("в сводке доступно только чтение YouTube")
+	}
 	if !ok {
 		return t.Tools.Call(ctx, name, args)
 	}
@@ -307,6 +331,11 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 		}
 	}
 	if err == nil && tool.connection.config.transport() == "orion_media" {
+		if (tool.function.original == "play_youtube" || tool.function.original == "youtube_digest") && t.stationRequest && len(result.Content) == 1 {
+			if c, ok := result.Content[0].(*mcp.TextContent); ok && c.Text == `"confirmation_required"` {
+				return mediaAction{answer: pendingLogin.ask(ctx, playerlink.FeedGeneration(), tool.function.original == "play_youtube")}, nil
+			}
+		}
 		switch tool.function.original {
 		case "control_playback":
 			var answer string

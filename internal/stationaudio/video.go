@@ -16,6 +16,7 @@ import (
 // Only the isolated public resolver produces these records. The signed
 // address stays in process memory and is never published in state or logs.
 type video struct {
+	Failure                      string
 	ID, Title, Artist, Kind, URL string
 	IDs                          []string
 	Duration                     int
@@ -35,6 +36,8 @@ func (m *mark) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, &pair)
 }
 func (m mark) MarshalJSON() ([]byte, error) { return json.Marshal([2]any{m.Start, m.Title}) }
+
+var ErrConfirmation = errors.New("YouTube требует подтверждения входа")
 
 var videoID = regexp.MustCompile("^[A-Za-z0-9_-]{11}$")
 var errVideo = errors.New("открытый аудиопоток YouTube недоступен")
@@ -78,7 +81,10 @@ func resolveVideo(ctx context.Context, query, id string) (*video, error) {
 	if e := workerJSON(c, map[string]string{"query": query, "id": id}, &v); e != nil {
 		return nil, errVideo
 	}
-	if ctx.Err() != nil || !videoID.MatchString(v.ID) || id != "" && id != v.ID || v.Duration < 1 || v.Duration > 21600 || len(v.IDs) > 6 || (v.Kind != "webm" && v.Kind != "m4a") || !validStream(v.URL) {
+	if v.Failure == "login" {
+		return nil, ErrConfirmation
+	}
+	if ctx.Err() != nil || v.Failure != "" || !videoID.MatchString(v.ID) || id != "" && id != v.ID || v.Duration < 1 || v.Duration > 21600 || len(v.IDs) > 6 || (v.Kind != "webm" && v.Kind != "m4a") || !validStream(v.URL) {
 		return nil, errVideo
 	}
 	r, e := v.request(c, 0, 4095)
@@ -98,7 +104,18 @@ func resolveVideo(ctx context.Context, query, id string) (*video, error) {
 }
 func (v *video) track() Track { return Track{v.ID, short(v.Title), short(v.Artist), v.Duration} }
 func YouTube(ctx context.Context, query string) (*Queue, error) {
-	v, e := resolveVideo(ctx, query, "")
+	return youtube(ctx, query, "")
+}
+
+// YouTubeID is called only with an exact ID kept by the private feed.
+func YouTubeID(ctx context.Context, id string) (*Queue, error) {
+	if !videoID.MatchString(id) {
+		return nil, errVideo
+	}
+	return youtube(ctx, "", id)
+}
+func youtube(ctx context.Context, query, id string) (*Queue, error) {
+	v, e := resolveVideo(ctx, query, id)
 	if e != nil {
 		return nil, e
 	}

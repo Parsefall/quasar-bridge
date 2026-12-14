@@ -18,6 +18,7 @@ type Track struct {
 }
 type opener func(context.Context, Track, int64) (io.ReadCloser, error)
 type Queue struct {
+	owner      string
 	video      bool
 	meta       *video
 	mu         sync.Mutex
@@ -49,7 +50,7 @@ func (q *Queue) Current() (Track, float64) {
 func (q *Queue) Bookmark() *Queue {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return &Queue{video: q.video, meta: q.meta, list: append([]Track(nil), q.list...), open: q.open, index: q.index, order: append([]int(nil), q.order...), repeat: q.repeat, offset: q.offset, elapsed: q.elapsed}
+	return &Queue{owner: q.owner, video: q.video, meta: q.meta, list: append([]Track(nil), q.list...), open: q.open, index: q.index, order: append([]int(nil), q.order...), repeat: q.repeat, offset: q.offset, elapsed: q.elapsed}
 }
 
 func (q *Queue) Command(action string) bool {
@@ -275,6 +276,9 @@ func (q *Queue) copyFrames(ctx context.Context, gen uint64, out io.Writer, src i
 		q.offset += int64(n + lost)
 		q.elapsed += pending
 		if q.video && q.meta != nil {
+			if q.owner != "" && q.meta.Duration > 0 && q.elapsed >= 3*time.Second {
+				remember(q.owner, q.meta.ID, min(100, int(100*q.elapsed.Seconds()/float64(q.meta.Duration))))
+			}
 			if t := q.meta.after(q.elapsed.Seconds()); t > q.elapsed.Seconds() {
 				q.jump(t)
 			}
