@@ -12,6 +12,7 @@ import (
 
 	"quasarbridge/internal/playerlink"
 	"quasarbridge/internal/sound"
+	"quasarbridge/internal/stationaudio"
 )
 
 // A terminal action can only be produced by the trusted in-process transport.
@@ -60,7 +61,10 @@ func radioMatches(q string) []station {
 
 var mediaVerb = regexp.MustCompile(`^(?:алиса )?(?:пожалуйста )?(?:включи|вруби|воспроизведи|поставь|поставь мне|запусти|сыграй|хочу послушать|давай послушаем) .+`)
 var musicNoun = regexp.MustCompile(`(?:^| )(?:музык[ауи]|песн[юия]|трек[иа]?|альбом|плейлист|композицию|мою волну|мою музыку|саундтрек|яндекс музыке)(?: |$)`)
-var otherProvider = regexp.MustCompile(`ютьюб|ют[ую]б|youtube|ю туб|ютюб|радио|radio|без подписки|бесплатн|(?:^| )(?:вк|в контакте|вконтакте|вэ ка|вэка|vk)(?: |$)|spotify|спотиф`)
+var offlineOnly = regexp.MustCompile(`(?:^| )(?:без (?:пк|компьютера|компа|браузера|фаерфокса)|автономно|только на колонке|без помощи компьютера)(?: |$)`)
+var audiusConflict = regexp.MustCompile(`(?:^| )(?:мою музыку|мои треки|мои песни|из моей музыки)(?: |$)|(?:^| )(?:вк|в контакте|вконтакте|вэка|вэ ка|vk|радио|radio|youtube|ют[ую]б[ае]?|ютьюб[ае]?|яндекс[ае]?|спотифай|spotify)(?: |$)`)
+var audiusSource = regexp.MustCompile(`(?:^| )(?:audius|аудиус[ае]?|аудиоус[ае]?|ауди ус|без подписки|без компьютера|без пк|бесплатн[а-яё]*)(?: |$)`)
+var otherProvider = regexp.MustCompile(`audius|аудиус|аудиоус|ауди ус|без компьютера|без пк|ютьюб|ют[ую]б|youtube|ю туб|ютюб|радио|radio|без подписки|бесплатн|(?:^| )(?:вк|в контакте|вконтакте|вэ ка|вэка|vk)(?: |$)|spotify|спотиф`)
 var mixedAction = regexp.MustCompile(`(?:^| )(?:не|никогда|затем|потом|также|ещ[её]|позвони|отправь|закажи|купи|запусти навык|разбуди|удали|выключи|останови|напомни|свет|таймер|будильник|сценарий|громкость|режим|чат|навык)(?: |$)| и (?:включи|поставь|сделай|скажи|вруби|запусти) `)
 
 func mediaText(s string) string {
@@ -120,7 +124,7 @@ func newMediaServer(request context.Context) *mcp.Server {
 		if key != "" {
 			props[key] = map[string]any{"type": "string", "maxLength": 160}
 			required = append(required, key)
-			if name == "play_youtube" || strings.HasPrefix(name, "play_vk_") {
+			if name == "play_audius" || name == "play_youtube" || strings.HasPrefix(name, "play_vk_") {
 				props[key] = map[string]any{"type": "string", "minLength": 1, "maxLength": 160, "description": "Короткий поисковый запрос из контекста разговора, например имя исполнителя и название трека. Без URL."}
 			}
 		}
@@ -163,7 +167,7 @@ func newMediaServer(request context.Context) *mcp.Server {
 		}
 		return map[string]any{"device": sound.CurrentPlayback(request).Device, "playback": localStreams.snapshot(request)}, nil
 	})
-	add("control_playback", "Только по прямой команде слушателя управляет текущим YouTube, ВК или радио. action: pause, resume, stop, next, previous, restart, close_vk, close_youtube, shuffle, ordered, repeat, normal. Следующий и предыдущий переключают трек, ролик или радиостанцию. Когда слушатель даёт понять, что закончил смотреть или просит убрать YouTube, используй close_youtube, включая на паузе. Для временного перерыва используй pause. Не запускает новый трек.", "action", false, func(action string) (any, error) {
+	add("control_playback", "Только по прямой команде слушателя управляет текущим Audius, YouTube, ВК или радио. action: pause, resume, stop, next, previous, restart, close_vk, close_youtube, shuffle, ordered, repeat, normal. Следующий и предыдущий переключают трек, ролик или радиостанцию. Когда слушатель даёт понять, что закончил смотреть или просит убрать YouTube, используй close_youtube, включая на паузе. Для временного перерыва используй pause. Не запускает новый трек.", "action", false, func(action string) (any, error) {
 		if original == "" || !sound.HasPlayer(request) || sound.Simulated(request) || !requestedControl(original, action) {
 			return nil, errors.New("требуется явная команда управления плеером")
 		}
@@ -190,12 +194,32 @@ func newMediaServer(request context.Context) *mcp.Server {
 		}
 		return nil, errors.New("неизвестная станция")
 	})
+	add("play_audius", "Играть очередь бесплатной музыки из каталога Audius на самой колонке. Только при явной просьбе включить на Аудиус, без компьютера, бесплатно или без подписки. В query укажи короткую тему, жанр или трек, например piano или lofi. Не подменяй ВК, радио, Ютуб и Яндекс.", "query", false, func(query string) (any, error) {
+		q := modelBrowserQuery(original, query)
+		if q == "" || !mediaVerb.MatchString(original) || !audiusSource.MatchString(original) || mixedAction.MatchString(original) || audiusConflict.MatchString(original) || strings.ContainsAny(query, "/\\:") {
+			return nil, errors.New("уточни запрос для Audius")
+		}
+		if sound.Simulated(request) {
+			return q, nil
+		}
+		queue, e := stationaudio.Audius(request, q)
+		if e != nil {
+			return nil, e
+		}
+		if e := localStreams.openSource(request, nil, "", nil, "", queue); e != nil {
+			return nil, e
+		}
+		return "queued", nil
+	})
 	vkTool := func(name, mode, description string) {
 		key := "query"
 		if mode == "library" {
 			key = ""
 		}
 		add(name, description, key, false, func(query string) (any, error) {
+			if offlineOnly.MatchString(original) {
+				return nil, errors.New("для ВК пока нужен плеер на ПК, не запускала")
+			}
 			if mode == "library" {
 				query = "library"
 			}
@@ -224,6 +248,17 @@ func newMediaServer(request context.Context) *mcp.Server {
 		}
 		if sound.Simulated(request) {
 			return q, nil
+		}
+		// Resolve only public, ungated audio. Keep the existing paired
+		// player as a fallback unless the listener expressly ruled it out.
+		if queue, err := stationaudio.YouTube(request, q); err == nil {
+			if err = localStreams.openSource(request, nil, "", nil, "", queue); err != nil {
+				return nil, err
+			}
+			return "opened", nil
+		}
+		if offlineOnly.MatchString(original) {
+			return nil, errors.New("у YouTube нет доступного прямого потока, ПК не запускала")
 		}
 		if err := localStreams.start(request, nil, q); err != nil {
 			return nil, err

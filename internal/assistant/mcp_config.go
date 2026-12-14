@@ -85,7 +85,7 @@ func validateMCP(servers []MCPServerConfig) error {
 			}
 			for _, name := range c.AllowedTools {
 				switch name {
-				case "station_alarm", "search_radio", "play_radio", "play_yandex_music", "play_youtube", "play_vk_album", "play_vk_library_album", "play_vk_library", "play_vk_search", "play_vk_music", "get_station_state", "control_playback":
+				case "station_alarm", "play_audius", "search_radio", "play_radio", "play_yandex_music", "play_youtube", "play_vk_album", "play_vk_library_album", "play_vk_library", "play_vk_search", "play_vk_music", "get_station_state", "control_playback":
 				default:
 					return fail("unknown orion_media tool")
 				}

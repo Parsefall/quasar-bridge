@@ -16,11 +16,13 @@ import (
 	"quasarbridge/internal/playerlink"
 	"quasarbridge/internal/reply"
 	"quasarbridge/internal/sound"
+	"quasarbridge/internal/stationaudio"
 )
 
 // One unguessable short-lived ticket per speaker. Only the firmware player
 // on this same device can consume the stream. URLs never come from the model.
 type streamTicket struct {
+	queue   *stationaudio.Queue
 	vk      bool
 	started time.Time
 	path    string
@@ -105,11 +107,23 @@ func (m *mediaStreams) start(ctx context.Context, s *station, q string) error {
 	return m.open(ctx, s, q, nil, "")
 }
 func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bookmark, mode string) error {
+	return m.openSource(ctx, s, q, saved, mode, nil)
+}
+func (m *mediaStreams) openSource(ctx context.Context, s *station, q string, saved *bookmark, mode string, queue *stationaudio.Queue) error {
+	if saved != nil {
+		queue = saved.queue
+	}
 	vk := mode != "" || saved != nil && saved.state.VK != ""
 	if !sound.HasPlayer(ctx) || ctx.Err() != nil {
 		return errors.New("требуется активный запрос с колонки")
 	}
 	title := "YouTube"
+	if queue != nil {
+		title = "Audius"
+		if queue.Video() {
+			title = "YouTube"
+		}
+	}
 	if vk {
 		title = "VK Музыка"
 	}
@@ -124,7 +138,7 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 		r.URL = s.url
 		return sound.Play(ctx, r)
 	}
-	t := &streamTicket{vk: vk, station: s, path: streamPrefix + rand.Text() + ".mp3"}
+	t := &streamTicket{vk: vk, queue: queue, station: s, path: streamPrefix + rand.Text() + ".mp3"}
 	m.mu.Lock()
 	if saved != nil && (m.paused != saved || m.current != nil) {
 		m.mu.Unlock()
@@ -132,11 +146,11 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 	}
 	m.generation++
 	generation := m.generation
-	if s == nil && m.current != nil && m.current.pc != nil {
+	if s == nil && queue == nil && m.current != nil && m.current.pc != nil {
 		m.closeLocked()
 	}
 	m.mu.Unlock()
-	if s == nil {
+	if s == nil && queue == nil {
 		var err error
 		if saved != nil {
 			t.pc, err = playerlink.Resume(ctx, saved.state)
@@ -173,7 +187,7 @@ func (m *mediaStreams) open(ctx context.Context, s *station, q string, saved *bo
 		}
 	})
 	m.mu.Unlock()
-	if s != nil && saved == nil {
+	if (s != nil || queue != nil) && saved == nil {
 		m.release(old)
 	}
 	r.URL = "http://127.0.0.1:8443" + t.path
@@ -256,6 +270,9 @@ func (m *mediaStreams) playLiveTicket(parent context.Context, request sound.Requ
 }
 
 func (m *mediaStreams) withSource(ctx context.Context, t *streamTicket, consume func(io.Reader) error) error {
+	if t.queue != nil {
+		return t.queue.Stream(ctx, consume)
+	}
 	var src io.Reader
 	if t.pc != nil {
 		stop := context.AfterFunc(ctx, func() { t.pc.Close() })
@@ -325,6 +342,16 @@ func SeekMedia(ctx context.Context, raw string) (string, bool) {
 	t := localStreams.current
 	active := t != nil && t.pc != nil && t.active
 	localStreams.mu.Unlock()
+	if t != nil && t.queue != nil {
+		if t.queue.Video() {
+			return seekResponse(ctx, t.queue.Seek(ctx, text))
+		}
+		if strings.Contains(text, "сначала") || strings.Contains(text, "на начало трека") {
+			t.queue.Command("restart")
+			return playerMoved(ctx)
+		}
+		return "Для этого источника пока доступно только начало трека.", true
+	}
 	if !active {
 		return "", false
 	}
@@ -336,7 +363,10 @@ func playerMoved(ctx context.Context) (string, bool) {
 }
 
 func doSeek(ctx context.Context, text string) (string, bool) {
-	switch playerlink.Seek(ctx, text) {
+	return seekResponse(ctx, playerlink.Seek(ctx, text))
+}
+func seekResponse(ctx context.Context, result string) (string, bool) {
+	switch result {
 	case "moved":
 		return playerMoved(ctx)
 	case "end":

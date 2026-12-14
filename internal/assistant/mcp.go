@@ -325,10 +325,12 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 				StopMedia()
 			}
 			value = mediaAction{yandex: true}
-		case "play_radio", "play_vk_album", "play_vk_library_album", "play_vk_library", "play_vk_search", "play_vk_music", "play_youtube":
+		case "play_audius", "play_radio", "play_vk_album", "play_vk_library_album", "play_vk_library", "play_vk_search", "play_vk_music", "play_youtube":
 			value = mediaAction{answer: "Включаю."}
 			if !sound.Simulated(ctx) {
 				reply.MarkMediaStart(ctx)
+			} else if tool.function.original == "play_audius" {
+				value = mediaAction{answer: "Проверка Audius без запуска проигрывателя."}
 			} else if strings.HasPrefix(tool.function.original, "play_vk_") {
 				value = mediaAction{answer: "Проверка VK Музыки без запуска проигрывателя."}
 			} else if tool.function.original == "play_youtube" {

@@ -11,17 +11,19 @@ import (
 	"quasarbridge/internal/playback"
 	"quasarbridge/internal/playerlink"
 	"quasarbridge/internal/sound"
+	"quasarbridge/internal/stationaudio"
 )
 
 // A bookmark belongs solely to the current in-memory session. VK needs
 // the original search to reopen a cold tab. The player supplies the position.
 type bookmark struct {
+	queue   *stationaudio.Queue
 	station *station
 	state   playerlink.State
 }
 
 func (m *mediaStreams) release(b *bookmark) error {
-	if b != nil && b.station == nil && b.state.CanResume() && m.closePaused != nil {
+	if b != nil && b.queue == nil && b.station == nil && b.state.CanResume() && m.closePaused != nil {
 		return m.closePaused(b.state.Video)
 	}
 	return nil
@@ -52,6 +54,14 @@ func mediaLabel(s string) string {
 	return string(runes[:min(len(runes), 160)])
 }
 
+func queueInfo(q *stationaudio.Queue, status string) playbackInfo {
+	tr, p := q.Current()
+	source := "audius"
+	if q.Video() {
+		source = "youtube"
+	}
+	return playbackInfo{Source: source, Status: status, Title: mediaLabel(tr.Title), Channel: mediaLabel(tr.Artist), Chapter: mediaLabel(q.Chapter()), Position: &p, Duration: float64(tr.Seconds)}
+}
 func browserSource(vk bool) string {
 	if vk {
 		return "vk_music"
@@ -81,6 +91,9 @@ func (m *mediaStreams) snapshot(ctx context.Context) playbackInfo {
 	if t == nil {
 		m.mu.Unlock()
 		if b != nil {
+			if b.queue != nil {
+				return queueInfo(b.queue, "paused")
+			}
 			if b.station != nil {
 				return playbackInfo{Source: "radio", Status: "paused", Channel: b.station.Name}
 			}
@@ -107,6 +120,13 @@ func (m *mediaStreams) snapshot(ctx context.Context) playbackInfo {
 		return p
 	}
 	active := t.active
+	if t.queue != nil {
+		m.mu.Unlock()
+		if !active {
+			return queueInfo(t.queue, "connecting")
+		}
+		return queueInfo(t.queue, "playing")
+	}
 	if t.station != nil {
 		p := playbackInfo{Source: "radio", Status: "connecting", Channel: t.station.Name, Title: t.track}
 		if active {
@@ -132,6 +152,9 @@ func (p playbackInfo) spoken() string {
 	prefix := "Сейчас играет "
 	if p.Status == "paused" {
 		prefix = "На паузе "
+	}
+	if p.Source == "audius" {
+		return prefix + "«" + p.Title + "», " + p.Channel + ", на Аудиус."
 	}
 	if p.Source == "radio" {
 		if p.Title != "" {
@@ -243,7 +266,10 @@ func MediaCommand(ctx context.Context, raw string) (string, bool) {
 func (m *mediaStreams) park(ctx context.Context, t *streamTicket, b *bookmark, read func(context.Context) playerlink.State, recoverPause bool) (*bookmark, string) {
 	saved := &bookmark{station: t.station}
 	shortcut := sound.Shortcut(ctx)
-	if t.station == nil {
+	if t.queue != nil {
+		saved.queue = t.queue.Bookmark()
+	}
+	if t.station == nil && t.queue == nil {
 		queryCtx := ctx
 		if shortcut {
 			queryCtx = context.WithoutCancel(ctx)
@@ -270,7 +296,7 @@ func (m *mediaStreams) park(ctx context.Context, t *streamTicket, b *bookmark, r
 	// initial 32 KiB of MP3 and the observed device buffer, bounded so
 	// inconsistent firmware offsets cannot cause a large jump.
 	native := sound.CurrentPlayback(ctx)
-	if t.station == nil && !t.started.IsZero() && native.OffsetKnown && native.OffsetMS > 0 {
+	if t.station == nil && t.queue == nil && !t.started.IsZero() && native.OffsetKnown && native.OffsetMS > 0 {
 		ahead := time.Since(t.started).Seconds() + 32768.0/24000 - float64(native.OffsetMS)/1000
 		saved.state.Position = max(0, saved.state.Position-min(6, max(0, ahead)))
 	}
@@ -321,7 +347,7 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 	if vkOnly && !isVK {
 		return "ВК уже закрыт.", true
 	}
-	if youtubeOnly && (isRadio || isVK) {
+	if youtubeOnly && (isRadio || isVK || (t != nil && t.queue != nil && !t.queue.Video()) || (t == nil && b.queue != nil && !b.queue.Video())) {
 		return "Ютуб уже закрыт.", true
 	}
 	slog.Info("orion_control", "action", action, "radio", isRadio, "paused", t == nil)
@@ -377,6 +403,12 @@ func (m *mediaStreams) control(ctx context.Context, action string, read func(con
 	case "next", "previous", "restart", "repeat", "normal", "shuffle", "ordered":
 		if t == nil {
 			return "Сначала скажи «продолжи».", true
+		}
+		if t.queue != nil {
+			if !t.queue.Command(action) {
+				return "Это граница очереди.", true
+			}
+			return playerMoved(ctx)
 		}
 		if isRadio {
 			if action != "next" && action != "previous" {
