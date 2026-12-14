@@ -29,6 +29,7 @@ import (
 	"quasarbridge/internal/journal"
 	"quasarbridge/internal/llm"
 	"quasarbridge/internal/playerlink"
+	"quasarbridge/internal/stationaudio"
 	"quasarbridge/internal/update"
 	"quasarbridge/internal/wire"
 	"quasarbridge/internal/yandex"
@@ -36,6 +37,8 @@ import (
 
 func main() {
 	version := flag.Bool("v", false, "print version and exit")
+	orionLogin := flag.Bool("orion-setup-login", false, "first installation login over SSH")
+	setup := flag.Bool("youtube-setup", false, "setup the local YouTube player over a private SSH command")
 	feed := flag.Bool("youtube-account", false, "receive a paired YouTube feed over SSH stdio")
 	relay := flag.Bool("youtube-relay", false, "pair a desktop VK player over SSH stdio")
 	path := flag.String("config", "config.json", "configuration file")
@@ -53,6 +56,17 @@ func main() {
 	speakerBackup := flag.String("speaker-backup", "/data/opt/quasar-bridge/endpoint-backup.json", "persistent endpoint backup")
 	speakerURL := flag.String("speaker-url", "ws://127.0.0.1:8443/uni.ws", "on-device bridge URL")
 	flag.Parse()
+	if *orionLogin {
+		if orionSetupLogin() != nil {
+			fmt.Println("failed")
+			os.Exit(1)
+		}
+		return
+	}
+	if *setup {
+		stationaudio.SetupYouTube(os.Stdin, os.Stdout)
+		return
+	}
 	if *feed {
 		if err := playerlink.FeedRelay(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "YouTube feed unavailable")

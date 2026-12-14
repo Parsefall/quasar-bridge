@@ -27,9 +27,12 @@ var pendingLogin loginOffer
 func (p *loginOffer) ask(ctx context.Context, owner string, audio bool) string {
 	message := "Для сводки нужен повторный вход в YouTube."
 	if audio {
-		message = "YouTube запросил проверку на колонке. Вход на компьютере действует только для сводки."
+		message = "YouTube запросил проверку на колонке. Для плеера подключи отдельную сессию в установщике Орион."
 	}
 	if owner == "" || ctx.Err() != nil || !sound.HasPlayer(ctx) || sound.Simulated(ctx) || sound.Shortcut(ctx) {
+		if audio {
+			return message
+		}
 		return message + " Подключи панель YouTube на компьютере."
 	}
 	p.Lock()

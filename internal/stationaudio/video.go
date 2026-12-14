@@ -72,13 +72,25 @@ func (v *video) request(ctx context.Context, start, end int64) (*http.Response, 
 	return res, nil
 }
 func resolveVideo(ctx context.Context, query, id string) (*video, error) {
+	session, e := readSession(sessionPath)
+	if e != nil {
+		return nil, e
+	}
+	defer clear(session)
+	return resolveWithSession(ctx, query, id, session)
+}
+func resolveWithSession(ctx context.Context, query, id string, session []byte) (*video, error) {
 	if id != "" && !videoID.MatchString(id) {
 		return nil, errVideo
 	}
-	c, cancel := context.WithTimeout(ctx, 17*time.Second)
+	c, cancel := context.WithTimeout(ctx, 21*time.Second)
 	defer cancel()
 	var v video
-	if e := workerJSON(c, map[string]string{"query": query, "id": id}, &v); e != nil {
+	input := map[string]string{"query": query, "id": id}
+	if len(session) > 0 {
+		input["session"] = string(session)
+	}
+	if e := workerJSON(c, input, &v); e != nil {
 		return nil, errVideo
 	}
 	if v.Failure == "login" {

@@ -31,6 +31,13 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(handle_request(empty,empty,request,active)[0],{"error":"busy"})
         popup.assert_called_once()
 
+    def test_anonymous_export_is_not_an_account(self):
+        import public_audio
+        with patch.object(public_audio, "sponsor_data", side_effect=AssertionError("network")):
+            result = public_audio.resolve({"id":"abcdefghijk","session":
+                    "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tEXAMPLE\tfixture\n"})
+        self.assertEqual(result, {"failure":"login"})
+
     def test_public_sign_in(self):
         self.assertTrue(needs_login(Exception("Sign in to confirm you’re not a bot")))
         self.assertFalse(needs_login(Exception("format unavailable")))

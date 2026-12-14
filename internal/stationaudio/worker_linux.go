@@ -38,6 +38,7 @@ func workerJSON(ctx context.Context, arg, result any) error {
 		return errVideo
 	}
 	cmd := worker(ctx, runtimeDir+"/py/python", "-s", "-B", "public_audio.py")
+	cmd.Env = append(cmd.Env, "TMPDIR="+runtimeDir+"/py/js/temp")
 	cmd.Stdin = bytes.NewReader(data)
 	pipe, e := cmd.StdoutPipe()
 	if e != nil || cmd.Start() != nil {

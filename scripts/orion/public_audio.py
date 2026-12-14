@@ -1,12 +1,12 @@
-"""Short lived, anonymous source selection. Input/output are private pipes.
-No profile, cookies, watch history, downloads to disk or external JS runtime.
-"""
+"""Short-lived source selection on the speaker. Only private pipes carry results."""
+import io
 import json
 import math
 import re
 import sys
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from timeline import Timeline, STAMP, sponsor_data
 
 ID = re.compile(r"[0-9A-Za-z_-]{11}")
@@ -26,7 +26,18 @@ class Quiet:
     warning = error = debug
 
 
+def javascript():
+    # Entirely local installation. Do not fetch code at runtime.
+    runtime = Path(__file__).resolve().parent / "js"
+    if not (runtime / "qjs").is_file() or not (runtime / "yt_dlp_ejs").is_dir():
+        return {}
+    if str(runtime) not in sys.path:
+        sys.path.append(str(runtime))
+    return {"quickjs": {"path": str(runtime / "qjs")}}
+
+
 def resolve(req):
+    engines = javascript()
     from yt_dlp import YoutubeDL
     query = req.get("query", "")
     video = req.get("id", "")
@@ -35,7 +46,7 @@ def resolve(req):
         raise ValueError()
     settings = dict(quiet=True, logger=Quiet(), cachedir=False, noplaylist=True,
                     skip_download=True, simulate=True, socket_timeout=5,
-                    retries=0, extractor_retries=0, js_runtimes={},
+                    retries=0, extractor_retries=0, js_runtimes=engines,
                     format="bestaudio[protocol=https][ext=webm][acodec=opus]/bestaudio[protocol=https][ext=m4a]")
     choices = []
     if not video:
@@ -47,7 +58,14 @@ def resolve(req):
     if not ID.fullmatch(video):
         raise ValueError()
     watch = "https://www.youtube.com/watch?v=" + video
+    # The optional user-provided YouTube file lives in a private pipe.
+    # No account data for searches, SponsorBlock or media conversion.
+    session = req.pop("session", "")
+    if session:
+        settings["cookiefile"] = io.StringIO(session)
     with ThreadPoolExecutor(1) as pool, YoutubeDL(settings) as y:
+        if session and not y.get_info_extractor("Youtube").is_authenticated:
+            return {"failure":"login"}
         segments = pool.submit(sponsor_data, watch)
         v = y.extract_info(watch, download=False)
         duration = int(v.get("duration") or 0)
